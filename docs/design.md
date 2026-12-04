@@ -20,7 +20,7 @@ Haven 作为宿主机 systemd 服务运行，监控主机资源与同一台主�
 
 非目标：Kubernetes、跨主机监控、日志平台、复杂告警编排、云端备份、自动升级服务。
 
-部署决策更新：Haven 不以 Docker 容器运行，使用 systemd 管理进程，以获得真实宿主机资源视角。Docker SDK 通过宿主机 Unix Socket 连接本机 Engine；该访问仅在明确授予 `docker` 组权限后可用，因为此组权限近似 root。Caddy 仍在宿主机或独立受信任环境中终止 TLS，并反代到 `127.0.0.1:8000`。
+部署决策更新：Haven 不以 Docker 容器运行，使用 systemd 管理 Go 二进制，以获得真实宿主机资源视角。Docker Engine API 通过宿主机 Unix Socket 连接本机 Engine；该访问仅在明确授予 `docker` 组权限后可用，因为此组权限近似 root。Caddy 仍在宿主机或独立受信任环境中终止 TLS，并反代到 `127.0.0.1:8000`。
 
 ## 2. 关键决策
 
@@ -52,8 +52,8 @@ Haven 直接以宿主机进程运行。默认先检查已配置容器状态；�
 ```mermaid
 flowchart LR
     U[管理员浏览器] -->|HTTPS| C[Caddy]
-    C -->|私有网络| H[Haven FastAPI]
-    H --> W[APScheduler 轻量任务]
+    C -->|loopback| H[Haven Go binary]
+    H --> W[Go 定时任务]
     W -->|HTTP(S) 探活| S[本机服务]
     H --> DB[(SQLite)]
     W -->|可选 Docker Engine API| D[Docker Engine]
@@ -63,12 +63,12 @@ flowchart LR
 
 主要组件：
 
-- Web 前端：Vue 3 + TypeScript + Vite 单页应用，Chart.js 绘制资源历史图；生产静态产物由 FastAPI 同源提供，开发态由 Vite 提供 HMR 并代理 API。
-- Web/API：FastAPI JSON API。
+- Web 前端：Vue 3 + TypeScript + Vite 单页应用，Chart.js 绘制资源历史图；生产静态产物由 Go `embed` 编入二进制，开发态由 Vite 提供 HMR 并代理 API。
+- Web/API：Go `net/http` JSON API。
 - 持久化：SQLite，保存配置、当前状态、状态转换事件、备份记录、登录会话及操作审计。
-- 调度：APScheduler 3.x，执行到期健康检查与备份。任务执行必须避免重入，单机只运行一个 Haven 实例。
+- 调度：Go ticker/goroutine，执行到期健康检查与备份。任务执行必须避免重入，单机只运行一个 Haven 实例。
 - HTTP 客户端：复用 `httpx`，为请求设置超时和连接限制。
-- Docker 集成：Docker Python SDK 通过本机 Unix Socket 读取被监控容器状态；Haven 本身不在容器中运行。
+- Docker 集成：通过本机 Unix Socket 调用 Docker Engine API 读取被监控容器状态；Haven 本身不在容器中运行。
 - 通知：Bark HTTPS API，经统一通知服务发送。
 
 Haven 由 systemd 绑定 loopback，Caddy 负责 TLS、域名和公网访问入口。受监控容器应将检查端口发布到宿主机 loopback 或可路由地址；容器运行状态则经 Docker Unix Socket 查询。
@@ -196,7 +196,7 @@ API 版本前缀建议 `/api/v1`。管理 API 与状态 API 默认都需要认�
 | `POST /api/v1/backups` | 手动创建备份任务 |
 | `POST /api/v1/services/{id}/restart` | 白名单目标的人工重启，Docker 模式可用 |
 
-`GET /health` 继续作为 Haven 自身存活/就绪检查，供 Caddy 或 Docker healthcheck 使用；它不等同于被监控服务汇总状态。状态响应包括 `status`、`checked_at`、`last_success_at`、`failure_reason`、`consecutive_failures` 和可选 `container` 摘要。支持基于 `updated_at` 的增量查询和分页上限。
+`GET /health` 继续作为 Haven 自身存活/就绪检查，供 Caddy 使用；它不等同于被监控服务汇总状态。状态响应包括 `status`、`checked_at`、`last_success_at`、`failure_reason`、`consecutive_failures` 和可选 `container` 摘要。支持基于 `updated_at` 的增量查询和分页上限。
 
 ## 5. 数据库设计
 
@@ -408,7 +408,7 @@ erDiagram
 - 不保存全量响应体；事件和备份记录采用保留策略清理。
 - 备份压缩采用流式处理并限制并发，避免将整个大文件读入内存。
 - 主机资源提供即时快照，不存高频历史；后续再按需要加入阈值告警和趋势数据。
-- Docker SDK 调用和压缩等阻塞工作放入受控线程任务或独立任务执行器，不能阻塞 FastAPI 事件循环。
+- Docker Unix Socket、HTTP 探活和压缩等阻塞工作使用受控 goroutine/客户端超时，不能拖住 HTTP 请求处理。
 - 后台任务采用数据库状态和唯一运行锁防止重复执行；进程退出时让任务留下可识别的中断状态。
 - SQLite 开启 WAL（验证部署文件系统支持），合理设置 busy timeout；单实例部署，备份不跨文件系统原子操作。
 
@@ -464,12 +464,12 @@ Haven 作为系统用户 `haven` 的 systemd unit 运行，工作目录 `/opt/ha
 
 1. **基础监控**：TOTP、HTTP 探活、状态 API、Bark 异常/恢复通知和服务面板。
 2. **宿主机服务**：systemd 部署、主机资源快照、Caddy 反代。
-3. **Docker 监控**：Docker SDK 读取容器状态及 healthcheck；仅在显式授予 Docker 组权限时启用。
+3. **Docker 监控**：Docker Engine API 读取容器状态及 healthcheck；仅在显式授予 Docker 组权限时启用。
 4. **本地备份**：路径清单、流式 gzip、计划任务、保留策略、执行记录和人工恢复演练。
 5. **受控自愈与加固**：白名单重启、冷却、重试限制、审计、事件清理和安全配置检查。
 
-前端用 Node.js 22+ 构建，Python 包携带 `src/haven/static/` 生产资源。开发时分别运行 `uv run haven` 与 `npm --prefix frontend run dev`；Vite 代理 `/api` 到 FastAPI。生产通过 systemd 运行 Haven，Caddy 反代至 `127.0.0.1:8000`。Docker Engine 仅作为被监控目标的可选集成，不用于部署 Haven。
+Go 后端使用 CGO-free SQLite driver；Vue 生产资源通过 `go:embed` 编入单一可执行文件。服务器只需安装二进制和 systemd unit，不需 Go、Python、Node.js 或 pnpm。Caddy 反代到 `127.0.0.1:8000`；Docker Engine 仅作为被监控目标的可选集成。
 
 ## 13. 当前仓库差距
 
-现有项目采用 FastAPI、SQLite、APScheduler、Vue 3/Vite 和 systemd；Docker SDK 仅用于可选的本机容器健康检查。备份和自动自愈仍是后续工作。
+现有项目采用 Go `net/http`、SQLite、Vue 3/Vite 和 systemd；Docker Engine API 仅用于可选的本机容器健康检查。备份和自动自愈仍是后续工作。

@@ -17,19 +17,6 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v5
-        with:
-          enable-cache: true
-
-      - name: Install backend dependencies
-        run: uv sync --locked --group dev
-
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
         with:
@@ -49,11 +36,39 @@ jobs:
       - name: Check frontend types
         run: pnpm --dir frontend typecheck
 
-      - name: Build frontend
+      - name: Build frontend into Go embed directory
         run: pnpm --dir frontend build
 
-      - name: Run backend tests
-        run: uv run pytest -q
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache-dependency-path: backend/go.sum
 
-      - name: Verify backend serves built frontend
-        run: uv run python -c "from fastapi.testclient import TestClient; from haven.main import app; response = TestClient(app).get('/'); assert response.status_code == 200; assert '/assets/index-' in response.text"
+      - name: Test Go backend
+        working-directory: backend
+        env:
+          CGO_ENABLED: '0'
+        run: go test ./...
+
+      - name: Build Linux amd64 binary
+        working-directory: backend
+        env:
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: amd64
+        run: go build -trimpath -ldflags='-s -w' -o dist/haven-linux-amd64 ./cmd/haven
+
+      - name: Build Linux arm64 binary
+        working-directory: backend
+        env:
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: arm64
+        run: go build -trimpath -ldflags='-s -w' -o dist/haven-linux-arm64 ./cmd/haven
+
+      - name: Upload Linux binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: haven-linux-binaries
+          path: backend/dist/haven-linux-*

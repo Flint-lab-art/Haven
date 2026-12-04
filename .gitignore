@@ -1,13 +1,9 @@
-# Python-generated files
-__pycache__/
-*.py[oc]
+# Build output
 build/
 dist/
 wheels/
 *.egg-info
-
-# Virtual environments
-.venv
+**/.go-cache/
 .uv-cache/
 
 # Runtime data
@@ -24,4 +20,5 @@ frontend/.npm-cache/
 frontend/dist/
 frontend/*.tsbuildinfo
 .npm-cache/
-src/haven/static/
+backend/internal/web/dist/
+.go-cache/
