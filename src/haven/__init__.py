@@ -1,2 +1,11 @@
+__version__ = "0.1.0"
+
+
 def main() -> None:
-    print("Hello from haven!")
+    """Console entry point (``uv run haven``)."""
+    from haven.main import main as run
+
+    run()
+
+
+__all__ = ["__version__", "main"]
