@@ -1,0 +1,59 @@
+name: Test dev pull requests
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    if: github.event_name == 'push' || github.head_ref == 'dev'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install backend dependencies
+        run: uv sync --locked --group dev
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.25.1
+          run_install: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        run: pnpm --dir frontend install --frozen-lockfile
+
+      - name: Check frontend types
+        run: pnpm --dir frontend typecheck
+
+      - name: Build frontend
+        run: pnpm --dir frontend build
+
+      - name: Run backend tests
+        run: uv run pytest -q
+
+      - name: Verify backend serves built frontend
+        run: uv run python -c "from fastapi.testclient import TestClient; from haven.main import app; response = TestClient(app).get('/'); assert response.status_code == 200; assert '/assets/index-' in response.text"

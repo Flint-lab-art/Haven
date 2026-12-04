@@ -22,6 +22,16 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     log_file: Path | None = None
     timezone: str = "UTC"
+    auth_init_token: str | None = None
+    session_secret: str | None = None
+    bark_url: str | None = None
+    bark_key: str | None = None
+    check_interval_seconds: int = 60
+    session_ttl_hours: int = 24
+    cookie_secure: bool = True
+    allow_private_targets: bool = False
+    totp_encryption_key: str | None = None
+    host_metrics_retention_days: int = 30
 
     @field_validator("log_level")
     @classmethod

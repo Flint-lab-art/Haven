@@ -2,9 +2,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator
 
-from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse
-from fastapi.templating import Jinja2Templates
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.staticfiles import StaticFiles
 
 from haven import __version__
 from haven.api.router import api_router
@@ -12,9 +12,9 @@ from haven.config import settings
 from haven.db import close_db, init_db
 from haven.logger import logger
 from haven.scheduler import shutdown_scheduler, start_scheduler
+from haven.services.host import collect_host_metrics
 
-TEMPLATES_DIR = Path(__file__).parent / "templates"
-templates = Jinja2Templates(directory=TEMPLATES_DIR)
+STATIC_DIR = Path(__file__).parent / "static"
 
 
 @asynccontextmanager
@@ -26,6 +26,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         settings.environment,
     )
     await init_db()
+    await collect_host_metrics()
     start_scheduler()
 
     try:
@@ -44,18 +45,18 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     application.include_router(api_router)
+    assets_dir = STATIC_DIR / "assets"
+    if assets_dir.exists():
+        application.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
 
-    @application.get("/", response_class=HTMLResponse, include_in_schema=False)
-    async def index(request: Request) -> HTMLResponse:
-        return templates.TemplateResponse(
-            request=request,
-            name="index.html",
-            context={
-                "title": f"{settings.app_name} 中控",
-                "version": __version__,
-                "environment": settings.environment,
-            },
-        )
+    @application.get("/{path:path}", response_class=HTMLResponse, include_in_schema=False)
+    async def index(path: str) -> Response:
+        if path == "api" or path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="not found")
+        index_file = STATIC_DIR / "index.html"
+        if not index_file.exists():
+            return HTMLResponse("Frontend is not built. Run `npm --prefix frontend run build`.", status_code=503)
+        return FileResponse(index_file)
 
     return application
 
