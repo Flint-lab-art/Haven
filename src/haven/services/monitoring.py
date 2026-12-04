@@ -1,10 +1,11 @@
-import time
+import asyncio
 import ipaddress
 import socket
-import asyncio
+import time
 from urllib.parse import urlparse
 
 import httpx
+import docker
 from sqlalchemy import select
 
 from haven.config import settings
@@ -25,18 +26,25 @@ async def check_service(service_id: str) -> None:
         started = time.perf_counter()
         http_status: int | None = None
         error: str | None = None
+        container_status: str | None = None
         try:
-            _validate_target(service.url)
-            async with httpx.AsyncClient(timeout=5, follow_redirects=False) as client:
-                response = await client.get(service.url)
-                http_status = response.status_code
-                if response.status_code != service.expected_status:
-                    error = f"unexpected HTTP status {response.status_code}"
-        except (httpx.HTTPError, ValueError) as exc:
+            if service.container_name:
+                container_status = await asyncio.to_thread(_read_container_status, service.container_name)
+                if container_status != "running":
+                    error = f"container_{container_status}"
+            if error is None:
+                await asyncio.to_thread(_validate_target, service.url)
+                async with httpx.AsyncClient(timeout=5, follow_redirects=False) as client:
+                    response = await client.get(service.url)
+                    http_status = response.status_code
+                    if response.status_code != service.expected_status:
+                        error = f"unexpected HTTP status {response.status_code}"
+        except (httpx.HTTPError, OSError, ValueError, docker.errors.DockerException) as exc:
             error = type(exc).__name__
         latency = int((time.perf_counter() - started) * 1000)
         previous_status = state.status
         state.last_checked_at = now_epoch()
+        state.container_status = container_status
         state.last_http_status = http_status
         state.last_latency_ms = latency
         if error is None:
@@ -73,7 +81,12 @@ async def check_due_services() -> None:
         async with semaphore:
             await check_service(service_id)
 
-    await asyncio.gather(*(bounded_check(service_id) for service_id in due))
+    results = await asyncio.gather(
+        *(bounded_check(service_id) for service_id in due), return_exceptions=True
+    )
+    for service_id, result in zip(due, results, strict=True):
+        if isinstance(result, Exception):
+            logger.exception("Scheduled check failed for service {}", service_id)
 
 
 async def send_bark(title: str, body: str) -> None:
@@ -92,3 +105,17 @@ def _validate_target(url: str) -> None:
     addresses = {item[4][0] for item in socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)}
     if not settings.allow_private_targets and any(not ipaddress.ip_address(address).is_global for address in addresses):
         raise ValueError("target resolves to a non-public address")
+
+
+def _read_container_status(container_name: str) -> str:
+    client = docker.from_env(timeout=3)
+    try:
+        container = client.containers.get(container_name)
+        container.reload()
+        status = container.status
+        health = container.attrs.get("State", {}).get("Health", {}).get("Status")
+        return "unhealthy" if health == "unhealthy" else status
+    except docker.errors.NotFound:
+        return "missing"
+    finally:
+        client.close()

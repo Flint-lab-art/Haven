@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     cookie_secure: bool = True
     allow_private_targets: bool = False
     totp_encryption_key: str | None = None
+    host_metrics_retention_days: int = 30
 
     @field_validator("log_level")
     @classmethod

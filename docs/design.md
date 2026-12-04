@@ -2,22 +2,25 @@
 
 版本：1.0
 状态：方案设计
-目标部署：单机 Docker Compose，Caddy 反向代理，2 GB 内存主机
+目标部署：Linux systemd 原生服务，Caddy 反向代理，2 GB 内存主机
 
 ## 1. 背景与目标
 
-Haven 从现有的 FastAPI、SQLite、APScheduler 基础框架演进为个人自托管服务的轻量运维控制台，提供网页配置、服务健康检查、备份、状态 API、Bark 通知及受控的容器自愈。
+Haven 作为宿主机 systemd 服务运行，监控主机资源与同一台主机的 Docker 容器，并提供 HTTP(S) 服务探活、状态 API 和 Bark 通知。备份与受控自愈作为后续阶段。
 
 设计目标：
 
-- 管理单用户、单台主机上的 Compose 服务，不引入多租户和远程 Agent。
-- 通过 HTTP(S) 检查业务可用性，同时识别 Docker 容器运行状态，以支持准确诊断和受控重启。
+- 管理单用户、单台 Linux 主机及其 Docker 服务，不引入多租户和远程 Agent。
+- 原生读取主机 CPU、内存、磁盘、负载和 uptime；经 Docker Engine API 检查指定容器状态。
+- 通过 HTTP(S) 检查业务可用性，和容器状态联合诊断。
 - 备份明确选择的核心文件和数据到本机磁盘，支持压缩、保留策略和恢复。
 - 通过 Bark 发送重要状态变化，避免重复告警。
 - 公网访问经 Caddy 终止 TLS；Haven 自身不直接承担公网 TLS。
 - 优先复用当前技术栈并控制常驻内存和后台工作量。
 
-非目标：Kubernetes、跨主机监控、通用主机指标采集、日志平台、复杂告警编排、云端备份、自动升级服务。
+非目标：Kubernetes、跨主机监控、日志平台、复杂告警编排、云端备份、自动升级服务。
+
+部署决策更新：Haven 不以 Docker 容器运行，使用 systemd 管理进程，以获得真实宿主机资源视角。Docker SDK 通过宿主机 Unix Socket 连接本机 Engine；该访问仅在明确授予 `docker` 组权限后可用，因为此组权限近似 root。Caddy 仍在宿主机或独立受信任环境中终止 TLS，并反代到 `127.0.0.1:8000`。
 
 ## 2. 关键决策
 
@@ -25,24 +28,24 @@ Haven 从现有的 FastAPI、SQLite、APScheduler 基础框架演进为个人自
 
 只做 HTTP(S) 检查无法区分容器退出、应用未就绪、反向代理或 DNS 问题，也不能通过检查本身重启容器。只看 Docker 的 `running` 状态则不能证明应用能够处理请求。因此每个监控目标支持两层检查：
 
-1. Docker 检查：容器是否存在、是否运行、是否处于 restarting / exited / unhealthy 状态。可选采集容器内置 healthcheck 结果。
+1. Docker 检查：容器是否存在、是否运行、是否处于 restarting / exited / unhealthy 状态；采集容器内置 healthcheck 结果。
 2. 服务检查：对用户配置的 URL 发起 HTTP(S) 请求，检查连接、超时、状态码及可选响应文本。
 
-默认先检查 Docker 状态；仅在容器运行时执行 URL 检查。URL 可由服务填写本机可达地址，如 `http://127.0.0.1:8080/health`，或 Compose 网络中的服务名地址。若用户只配置 URL，Haven 仍可进行纯 HTTP 监控，但不能据此执行 Docker 自愈。
+Haven 直接以宿主机进程运行。默认先检查已配置容器状态；仅在容器运行时执行 URL 检查。URL 可填写本机发布端口地址，如 `http://127.0.0.1:8080/health`；不再依赖 Haven 加入 Compose 网络。若没有授予 Docker Socket 权限，可只做 HTTP 监控。
 
 判断示例：容器停止是 `container_down`；容器运行但 URL 超时是 `endpoint_timeout`；容器运行且返回不符合预期是 `endpoint_unhealthy`。在告警中保留原因，便于判断是应用还是网络层问题。
 
 ### 2.2 Docker Socket 的权限边界
 
-读取容器状态及重启容器需要访问 Docker Engine API。将 `/var/run/docker.sock` 直接挂载到 Haven 容器，即使标记只读，也不能视为只读 API 权限：持有该 socket 的进程通常能够请求高权限 Docker 操作，可能等价于主机 root。
+读取容器状态及重启容器需要访问 Docker Engine API。原生 systemd 服务可直接使用 `/var/run/docker.sock`，但 `docker` 组成员通常可通过 Docker API 取得宿主机 root 级能力。
 
 本设计建议分阶段启用：
 
-- 基础模式：不挂载 Docker Socket，只做用户配置的 HTTP(S) 检查、备份和通知；不展示 Docker 状态、不执行重启。
-- 运维模式：明确启用 Docker 集成后才挂载 Socket，使用 Docker SDK 读取容器状态，并仅对白名单容器开放重启操作。Haven 仍然拥有较高主机权限，白名单是应用层保护，不构成 Docker API 的强制安全隔离。
-- 更强隔离的后续选项：使用受限 Docker Socket 代理，仅暴露列出的只读端点和指定容器重启操作；代理需要经过实际验证，不能把普通反向代理误认为安全授权层。
+- 默认部署：不给 Haven `docker` 组权限，仅启用主机资源和 HTTP(S) 检查。
+- Docker 监控部署：运维者明确将 Haven 用户加入 `docker` 组后，使用 SDK 读取指定容器状态；第一版不执行重启。
+- 更强隔离的后续选项：使用受限 Docker Socket 代理，仅暴露容器读取和指定容器操作；需单独验证代理授权。
 
-启用运维模式前，应确保 Haven 只通过受保护的管理入口访问，及时更新镜像，不把管理端口暴露给不可信网络。Docker Socket 不经过 Caddy，也不对网络发布。
+授予 Docker 组权限前，应确保管理界面仅经 Caddy HTTPS 访问，及时更新 Haven。Docker Socket 不经过 Caddy，也不对网络发布。
 
 ## 3. 总体架构
 
@@ -60,14 +63,15 @@ flowchart LR
 
 主要组件：
 
-- Web/API：FastAPI 页面及 JSON API。
+- Web 前端：Vue 3 + TypeScript + Vite 单页应用，Chart.js 绘制资源历史图；生产静态产物由 FastAPI 同源提供，开发态由 Vite 提供 HMR 并代理 API。
+- Web/API：FastAPI JSON API。
 - 持久化：SQLite，保存配置、当前状态、状态转换事件、备份记录、登录会话及操作审计。
 - 调度：APScheduler 3.x，执行到期健康检查与备份。任务执行必须避免重入，单机只运行一个 Haven 实例。
 - HTTP 客户端：复用 `httpx`，为请求设置超时和连接限制。
-- Docker 集成：现有 `docker` Python SDK，仅运维模式启用。
+- Docker 集成：Docker Python SDK 通过本机 Unix Socket 读取被监控容器状态；Haven 本身不在容器中运行。
 - 通知：Bark HTTPS API，经统一通知服务发送。
 
-建议 Compose 网络中 Caddy、Haven 与受监控服务共享必要网络。Haven 默认只绑定 loopback 或内部网络；当前 Compose 的 `8000:8000` 会直接发布端口，公网部署应改为只绑定 `127.0.0.1:8000:8000`，或仅加入 Caddy 所在网络、不发布宿主机端口。Caddy 负责 TLS、域名和访问入口。
+Haven 由 systemd 绑定 loopback，Caddy 负责 TLS、域名和公网访问入口。受监控容器应将检查端口发布到宿主机 loopback 或可路由地址；容器运行状态则经 Docker Unix Socket 查询。
 
 ## 4. 功能设计
 
@@ -156,7 +160,19 @@ Docker 返回重启成功只表示 API 接受了操作，不代表应用恢复�
 
 首屏突出异常和下一步可执行动作，不做复杂图表；当前只存状态事件，不展示伪造的高频性能曲线。
 
-### 4.6 单用户 TOTP 登录
+### 4.6 主机资源监控
+
+Haven 在宿主机 systemd 环境运行，使用 `psutil` 读取宿主机视角的实时数据，不依赖 Docker 容器统计：
+
+- CPU 使用率和逻辑核心数。
+- 内存总量、已用、可用及使用率。
+- 根文件系统总量、已用、可用及使用率。
+- 1/5/15 分钟 Load Average 和系统 uptime。
+- 通过 `GET /api/v1/host` 提供给已认证的大盘，每 15 秒刷新。
+
+第一版展示即时快照，不写入高频指标历史。指标采集失败应显示不可用，不应让 HTTP 服务探活停止。后续可增加阈值和采样历史，再提供趋势图及主机资源告警。
+
+### 4.7 单用户 TOTP 登录
 
 日常登录只使用 TOTP 动态验证码，不设置用户名和密码。首次启动必须有安全的绑定流程：服务生成随机 TOTP 秘钥并以一次性方式展示二维码/密钥，用户在认证器应用中添加后输入当前验证码确认绑定。绑定成功后立即使初始化流程失效。若服务已绑定，不再提供公开重置入口；恢复需要持有宿主机控制权，通过本地管理命令或删除指定认证状态后重新绑定，并记录恢复操作。
 
@@ -164,13 +180,14 @@ TOTP 是第二因素协议，单独使用时本质上是持有者凭证，不能
 
 成功验证后签发随机高熵会话 Cookie，只在数据库中保存其 SHA-256 哈希；Cookie 设置 `Secure`、`HttpOnly`、`SameSite=Strict`，限定路径及合理有效期。登录与 TOTP 校验端点按来源和账户限速，限制时间窗口容差，并防止同一时间步验证码重复使用。提供退出、会话过期与全局撤销功能。敏感写操作要求 CSRF Token。API Token 是供自动化使用的独立可选机制，只保存哈希且可单独撤销，不作为网页登录的必需项。
 
-### 4.7 状态查询 API
+### 4.8 状态查询 API
 
 API 版本前缀建议 `/api/v1`。管理 API 与状态 API 默认都需要认证；状态 API 不返回秘密、内部任意文件路径或敏感 URL 查询参数。
 
 | 方法与路径 | 用途 |
 | --- | --- |
 | `GET /api/v1/status` | Haven 总体状态、异常计数、最近备份摘要 |
+| `GET /api/v1/host` | CPU、内存、磁盘、负载与 uptime 的宿主机快照 |
 | `GET /api/v1/services` | 服务列表及当前汇总状态 |
 | `GET /api/v1/services/{id}` | 单服务状态及最近检查信息 |
 | `POST /api/v1/services/{id}/check` | 手动触发检查 |
@@ -390,7 +407,7 @@ erDiagram
 - 健康检查按目标错峰调度，限制并发请求数（默认 5），每次请求有硬超时。
 - 不保存全量响应体；事件和备份记录采用保留策略清理。
 - 备份压缩采用流式处理并限制并发，避免将整个大文件读入内存。
-- 初期不启用 CPU、内存、磁盘等高频采集；可用轻量的低频磁盘空间检查作为备份前置条件。
+- 主机资源提供即时快照，不存高频历史；后续再按需要加入阈值告警和趋势数据。
 - Docker SDK 调用和压缩等阻塞工作放入受控线程任务或独立任务执行器，不能阻塞 FastAPI 事件循环。
 - 后台任务采用数据库状态和唯一运行锁防止重复执行；进程退出时让任务留下可识别的中断状态。
 - SQLite 开启 WAL（验证部署文件系统支持），合理设置 busy timeout；单实例部署，备份不跨文件系统原子操作。
@@ -409,18 +426,13 @@ erDiagram
 | 备份 | `HAVEN_BACKUP_DIR`、`HAVEN_BACKUP_RETENTION_COUNT`、`HAVEN_BACKUP_TIME` |
 | 保留 | `HAVEN_EVENT_RETENTION_DAYS`、`HAVEN_AUDIT_RETENTION_DAYS` |
 
-密钥可由 Docker Compose secrets 或宿主机只读权限文件提供；环境变量适用于非秘密设置。实际变量命名需在实现阶段统一到 Settings 校验模型，并为互斥配置和路径权限增加启动校验。
+密钥放在权限受限的 `/etc/haven/haven.env`，由 systemd `EnvironmentFile` 注入；非秘密运行设置可使用环境变量覆盖。
 
 ## 9. 部署拓扑
 
-推荐 Caddy 与 Haven 使用专用 Docker 网络，Haven 不发布公网端口。若 Caddy 运行在宿主机，则 Haven 端口仅绑定到 `127.0.0.1`。持久化挂载分为：
+Haven 作为系统用户 `haven` 的 systemd unit 运行，工作目录 `/opt/haven`，数据库位于 `/var/lib/haven/haven.db`，环境密钥放在权限为 `0640` 的 `/etc/haven/haven.env`。服务监听 `127.0.0.1:8000`，Caddy 反代至该地址并终止 TLS。systemd 使用 `ProtectSystem=strict`、`ProtectHome=true` 等沙箱选项，只允许写入 StateDirectory。
 
-- Haven 数据卷：SQLite、用户配置及事件数据。
-- 备份目录：映射到受限宿主机目录，只有归档管理接口可访问。
-- 可选 Docker Socket：只在运维模式挂载；不要以 socket 的只读挂载宣称实现 API 只读。
-- 可选 Compose/核心配置源目录：按需只读挂载给备份任务，避免将宿主机根目录暴露给 Haven。
-
-Compose、Caddyfile 和 `.env` 位于不同目录时，备份清单必须配置它们的真实宿主机路径，并确认容器内挂载映射。Haven 不能仅凭 Docker Socket 推断任意 Compose 项目文件位置。
+基础运行不要求 Docker 权限。要监控容器时，将 `haven` 加入 `docker` 组；该权限近似宿主机 root，应作为独立部署选择明确启用。用户配置服务的 URL 使用宿主机可达地址和已发布端口，例如 `http://127.0.0.1:8080/health`。
 
 ## 10. 错误与告警语义
 
@@ -450,14 +462,14 @@ Compose、Caddyfile 和 `.env` 位于不同目录时，备份清单必须配置�
 
 ## 12. 分阶段实施
 
-1. **基础管理**：认证与首次初始化、服务配置 CRUD、总览页面、HTTP 探活、状态 API、状态事件、Bark 首次异常/恢复通知。
-2. **本地备份**：路径清单、流式 gzip、计划任务、保留策略、执行记录、下载和人工恢复演练。
-3. **Docker 只读集成**：可选 Socket、容器状态展示、容器名校验；未启用时保持纯 HTTP 模式。
-4. **受控自愈**：白名单、手动重启、自动单次重启、冷却、重试限制和审计。
-5. **加固与维护**：TOTP、API Token 管理、事件清理、资源压测、备份恢复和安全配置检查。
+1. **基础监控**：TOTP、HTTP 探活、状态 API、Bark 异常/恢复通知和服务面板。
+2. **宿主机服务**：systemd 部署、主机资源快照、Caddy 反代。
+3. **Docker 监控**：Docker SDK 读取容器状态及 healthcheck；仅在显式授予 Docker 组权限时启用。
+4. **本地备份**：路径清单、流式 gzip、计划任务、保留策略、执行记录和人工恢复演练。
+5. **受控自愈与加固**：白名单重启、冷却、重试限制、审计、事件清理和安全配置检查。
 
-每阶段先完成数据库迁移、权限验证和部署文档，再开放相应 UI/API 能力。第一阶段可在没有 Docker Socket 的情况下交付可用的 URL 监控与告警。
+前端用 Node.js 22+ 构建，Python 包携带 `src/haven/static/` 生产资源。开发时分别运行 `uv run haven` 与 `npm --prefix frontend run dev`；Vite 代理 `/api` 到 FastAPI。生产通过 systemd 运行 Haven，Caddy 反代至 `127.0.0.1:8000`。Docker Engine 仅作为被监控目标的可选集成，不用于部署 Haven。
 
 ## 13. 当前仓库差距
 
-现有项目已有 FastAPI 生命周期、SQLite 异步访问、APScheduler、Docker SDK、httpx 和极简首页。当前仅实现 Haven 自身 `/health`，还没有用户认证、监控配置模型、备份任务、Bark 通知、自愈与面板。现有 `compose.yaml` 将 `8000` 发布到所有宿主机接口；公网部署前应按上述拓扑调整为仅 Caddy 可达。
+现有项目采用 FastAPI、SQLite、APScheduler、Vue 3/Vite 和 systemd；Docker SDK 仅用于可选的本机容器健康检查。备份和自动自愈仍是后续工作。

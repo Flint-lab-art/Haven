@@ -8,6 +8,7 @@ wheels/
 
 # Virtual environments
 .venv
+.uv-cache/
 
 # Runtime data
 data/
@@ -18,3 +19,9 @@ logs/
 
 # Local configuration
 .env
+frontend/node_modules/
+frontend/.npm-cache/
+frontend/dist/
+frontend/*.tsbuildinfo
+.npm-cache/
+src/haven/static/

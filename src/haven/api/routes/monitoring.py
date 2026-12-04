@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import hmac
 import ipaddress
@@ -7,7 +8,7 @@ from urllib.parse import urlparse
 
 import httpx
 import pyotp
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field, HttpUrl
 from sqlalchemy import select
@@ -18,6 +19,7 @@ from haven.config import settings
 from haven.db import get_db
 from haven.models import AuthSession, AuthState, CheckEvent, MonitoredService, OperationAudit, ServiceState, now_epoch
 from haven.services.monitoring import check_service
+from haven.services.host import get_host_history, read_host_metrics
 
 router = APIRouter(prefix="/api/v1", tags=["monitoring"])
 COOKIE_NAME = "haven_session"
@@ -38,6 +40,11 @@ class ServiceInput(BaseModel):
     interval_seconds: int = Field(default=60, ge=30, le=86400)
     failure_threshold: int = Field(default=2, ge=1, le=10)
     expected_status: int = Field(default=200, ge=100, le=599)
+    container_name: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class ServiceUpdate(ServiceInput):
+    enabled: bool = True
 
 
 def _hash(value: str) -> str:
@@ -53,7 +60,13 @@ def _encrypt_secret(value: str) -> str:
 def _decrypt_secret(value: str) -> str:
     if not settings.totp_encryption_key:
         raise HTTPException(status_code=503, detail="TOTP encryption key is not configured")
-    return Fernet(settings.totp_encryption_key.encode()).decrypt(value.encode()).decode()
+    try:
+        return Fernet(settings.totp_encryption_key.encode()).decrypt(value.encode()).decode()
+    except InvalidToken as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="TOTP data cannot be decrypted; verify HAVEN_TOTP_ENCRYPTION_KEY or reset local authentication",
+        ) from exc
 
 
 async def require_session(request: Request, db: AsyncSession = Depends(get_db)) -> AuthSession:
@@ -156,20 +169,52 @@ async def overall_status(db: AsyncSession = Depends(get_db)) -> dict[str, object
     return {"status": "degraded" if down else "ok", "services_total": len(services), "services_down": down, "services": [{"id": service.id, "name": service.name, "url": _safe_url(service.url), "enabled": service.enabled, "state": _state_dict(service.state)} for service in services]}
 
 
+@router.get("/host", dependencies=[Depends(require_session)])
+async def host_metrics() -> dict[str, object]:
+    return await asyncio.to_thread(read_host_metrics)
+
+
+@router.get("/host/history", dependencies=[Depends(require_session)])
+async def host_history(hours: int = 24) -> dict[str, object]:
+    if not 1 <= hours <= 24:
+        raise HTTPException(status_code=422, detail="hours must be between 1 and 24")
+    return {"hours": hours, "interval_seconds": 60, "samples": await get_host_history(hours)}
+
+
 @router.get("/services", dependencies=[Depends(require_session)])
 async def list_services(db: AsyncSession = Depends(get_db)) -> list[dict[str, object]]:
     services = list((await db.scalars(select(MonitoredService).options(selectinload(MonitoredService.state)).order_by(MonitoredService.name))).all())
-    return [{"id": service.id, "name": service.name, "url": _safe_url(service.url), "interval_seconds": service.interval_seconds, "failure_threshold": service.failure_threshold, "expected_status": service.expected_status, "enabled": service.enabled, "state": _state_dict(service.state)} for service in services]
+    return [{"id": service.id, "name": service.name, "url": _safe_url(service.url), "interval_seconds": service.interval_seconds, "failure_threshold": service.failure_threshold, "expected_status": service.expected_status, "container_name": service.container_name, "enabled": service.enabled, "state": _state_dict(service.state)} for service in services]
 
 
 @router.post("/services", status_code=201, dependencies=[Depends(require_session)])
 async def create_service(payload: ServiceInput, db: AsyncSession = Depends(get_db)) -> dict[str, str]:
     _validate_url(str(payload.url))
-    service = MonitoredService(name=payload.name, url=str(payload.url), interval_seconds=payload.interval_seconds, failure_threshold=payload.failure_threshold, expected_status=payload.expected_status)
+    service = MonitoredService(name=payload.name, url=str(payload.url), interval_seconds=payload.interval_seconds, failure_threshold=payload.failure_threshold, expected_status=payload.expected_status, container_name=payload.container_name)
     db.add(service)
     await db.flush()
     db.add(ServiceState(service_id=service.id))
     db.add(OperationAudit(action="service.create", target_id=service.id, outcome="succeeded"))
+    await db.commit()
+    return {"id": service.id, "name": service.name}
+
+
+@router.put("/services/{service_id}", dependencies=[Depends(require_session)])
+async def update_service(
+    service_id: str, payload: ServiceUpdate, db: AsyncSession = Depends(get_db)
+) -> dict[str, str]:
+    service = await db.get(MonitoredService, service_id)
+    if service is None:
+        raise HTTPException(status_code=404, detail="service not found")
+    _validate_url(str(payload.url))
+    service.name = payload.name
+    service.url = str(payload.url)
+    service.interval_seconds = payload.interval_seconds
+    service.failure_threshold = payload.failure_threshold
+    service.expected_status = payload.expected_status
+    service.container_name = payload.container_name
+    service.enabled = payload.enabled
+    db.add(OperationAudit(action="service.update", target_id=service.id, outcome="succeeded"))
     await db.commit()
     return {"id": service.id, "name": service.name}
 
@@ -218,4 +263,4 @@ def _safe_url(value: str) -> str:
 def _state_dict(state: ServiceState | None) -> dict[str, object]:
     if state is None:
         return {"status": "unknown"}
-    return {"status": state.status, "last_checked_at": state.last_checked_at, "last_success_at": state.last_success_at, "consecutive_failures": state.consecutive_failures, "http_status": state.last_http_status, "latency_ms": state.last_latency_ms, "error": state.error}
+    return {"status": state.status, "container_status": state.container_status, "last_checked_at": state.last_checked_at, "last_success_at": state.last_success_at, "consecutive_failures": state.consecutive_failures, "http_status": state.last_http_status, "latency_ms": state.last_latency_ms, "error": state.error}

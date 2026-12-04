@@ -41,6 +41,7 @@ class MonitoredService(Base):
     interval_seconds: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
     failure_threshold: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
     expected_status: Mapped[int] = mapped_column(Integer, default=200, nullable=False)
+    container_name: Mapped[str | None] = mapped_column(String(128))
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[int] = mapped_column(Integer, default=now_epoch, nullable=False)
     state: Mapped["ServiceState | None"] = relationship(back_populates="service", cascade="all, delete-orphan", uselist=False)
@@ -51,6 +52,7 @@ class ServiceState(Base):
 
     service_id: Mapped[str] = mapped_column(ForeignKey("monitored_services.id", ondelete="CASCADE"), primary_key=True)
     status: Mapped[str] = mapped_column(String(16), default="unknown", nullable=False)
+    container_status: Mapped[str | None] = mapped_column(String(32))
     last_checked_at: Mapped[int | None] = mapped_column(Integer)
     last_success_at: Mapped[int | None] = mapped_column(Integer)
     consecutive_failures: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -91,3 +93,12 @@ class NotificationEvent(Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     message: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[int] = mapped_column(Integer, default=now_epoch, nullable=False)
+
+
+class HostMetricSample(Base):
+    __tablename__ = "host_metric_samples"
+
+    sampled_at: Mapped[int] = mapped_column(Integer, primary_key=True)
+    cpu_percent: Mapped[float] = mapped_column(nullable=False)
+    memory_percent: Mapped[float] = mapped_column(nullable=False)
+    disk_percent: Mapped[float] = mapped_column(nullable=False)

@@ -24,6 +24,12 @@ async def init_db() -> None:
     async with engine.begin() as conn:
         await conn.execute(text("PRAGMA foreign_keys=ON"))
         await conn.run_sync(Base.metadata.create_all)
+        service_columns = await conn.execute(text("PRAGMA table_info(monitored_services)"))
+        if "container_name" not in {row[1] for row in service_columns}:
+            await conn.execute(text("ALTER TABLE monitored_services ADD COLUMN container_name VARCHAR(128)"))
+        state_columns = await conn.execute(text("PRAGMA table_info(service_states)"))
+        if "container_status" not in {row[1] for row in state_columns}:
+            await conn.execute(text("ALTER TABLE service_states ADD COLUMN container_status VARCHAR(32)"))
 
 
 async def ping_db() -> None:
