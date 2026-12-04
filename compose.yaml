@@ -7,12 +7,17 @@ services:
     container_name: haven
     restart: unless-stopped
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       HAVEN_ENVIRONMENT: production
       HAVEN_DB_PATH: /app/data/haven.db
       HAVEN_LOG_LEVEL: INFO
       HAVEN_TIMEZONE: UTC
+      HAVEN_AUTH_INIT_TOKEN: ${HAVEN_AUTH_INIT_TOKEN:?Set HAVEN_AUTH_INIT_TOKEN in .env}
+      HAVEN_TOTP_ENCRYPTION_KEY: ${HAVEN_TOTP_ENCRYPTION_KEY:?Set HAVEN_TOTP_ENCRYPTION_KEY in .env}
+      HAVEN_BARK_URL: ${HAVEN_BARK_URL:-}
+      HAVEN_BARK_KEY: ${HAVEN_BARK_KEY:-}
+      HAVEN_ALLOW_PRIVATE_TARGETS: ${HAVEN_ALLOW_PRIVATE_TARGETS:-true}
     volumes:
       - haven-data:/app/data
     healthcheck:
