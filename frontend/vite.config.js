@@ -15,7 +15,7 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: fileURLToPath(new URL('../src/haven/static', import.meta.url)),
+    outDir: fileURLToPath(new URL('../backend/internal/web/dist', import.meta.url)),
     emptyOutDir: true,
     manifest: true,
     rollupOptions: { input: fileURLToPath(new URL('./index.html', import.meta.url)) },

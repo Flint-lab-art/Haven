@@ -7,13 +7,13 @@ Wants=network-online.target
 Type=simple
 User=haven
 Group=haven
-WorkingDirectory=/opt/haven
+WorkingDirectory=/var/lib/haven
 EnvironmentFile=/etc/haven/haven.env
 Environment=HAVEN_ENVIRONMENT=production
 Environment=HAVEN_DB_PATH=/var/lib/haven/haven.db
 Environment=HAVEN_BIND_HOST=127.0.0.1
 Environment=HAVEN_BIND_PORT=8000
-ExecStart=/opt/haven/.venv/bin/haven
+ExecStart=/usr/local/bin/haven
 Restart=on-failure
 RestartSec=5s
 StateDirectory=haven
