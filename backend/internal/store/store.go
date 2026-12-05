@@ -60,6 +60,8 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE TABLE IF NOT EXISTS notification_events (id VARCHAR(36) PRIMARY KEY, service_id VARCHAR(36) NOT NULL, status VARCHAR(16) NOT NULL, message TEXT NOT NULL, created_at INTEGER NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS ix_notification_events_service_id ON notification_events(service_id)`,
 		`CREATE TABLE IF NOT EXISTS host_metric_samples (sampled_at INTEGER PRIMARY KEY, cpu_percent DOUBLE NOT NULL, memory_percent DOUBLE NOT NULL, disk_percent DOUBLE NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS backup_runs (id VARCHAR(36) PRIMARY KEY, service_id VARCHAR(32) NOT NULL, schedule_key VARCHAR(80) UNIQUE, trigger VARCHAR(16) NOT NULL, status VARCHAR(16) NOT NULL, archive_path TEXT, size_bytes INTEGER, started_at INTEGER NOT NULL, finished_at INTEGER, error TEXT)`,
+		`CREATE INDEX IF NOT EXISTS ix_backup_runs_started_at ON backup_runs(started_at)`,
 	}
 	for _, statement := range statements {
 		if _, err := s.DB.ExecContext(ctx, statement); err != nil {

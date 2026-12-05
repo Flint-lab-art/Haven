@@ -1,4 +1,4 @@
-import type { HostMetrics, HostSample, MonitoredService } from './types'
+import type { BackupDashboard, BackupRun, CheckSample, HostMetrics, HostSample, MonitoredService } from './types'
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(`/api/v1${path}`, {
@@ -13,6 +13,10 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
+  health: () => fetch('/health').then(async (response) => {
+    if (!response.ok) throw new Error(`请求失败 (${response.status})`)
+    return response.json() as Promise<{ version: string }>
+  }),
   setup: () => request<{ setup_required: boolean }>('/auth/setup'),
   enroll: (init_token: string) => request<{ secret: string; otpauth_uri: string }>('/auth/enrollment', { method: 'POST', body: JSON.stringify({ init_token }) }),
   configureTotp: (init_token: string, code: string) => request('/auth/setup', { method: 'POST', body: JSON.stringify({ init_token, code }) }),
@@ -22,6 +26,11 @@ export const api = {
   host: () => request<HostMetrics>('/host'),
   hostHistory: (hours: number) => request<{ samples: HostSample[] }>(`/host/history?hours=${hours}`),
   services: () => request<MonitoredService[]>('/services'),
+  service: (id: string) => request<MonitoredService>(`/services/${id}`),
+  serviceHistory: (id: string, hours = 24) => request<{ samples: CheckSample[] }>(`/services/${id}/history?hours=${hours}`),
+  testNotification: () => request<{ status: string; message: string }>('/notifications/test', { method: 'POST' }),
+  backups: () => request<BackupDashboard>('/backups'),
+  runBackup: (service: string) => request<BackupRun>(`/backups/${service}/run`, { method: 'POST' }),
   createService: (service: Pick<MonitoredService, 'name' | 'url' | 'interval_seconds' | 'failure_threshold' | 'expected_status' | 'container_name'>) => request('/services', { method: 'POST', body: JSON.stringify(service) }),
   checkService: (id: string) => request(`/services/${id}/check`, { method: 'POST' }),
   deleteService: (id: string) => request<void>(`/services/${id}`, { method: 'DELETE' }),

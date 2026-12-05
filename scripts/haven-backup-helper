@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+
+readonly APPS_ROOT=/home/ops/apps
+readonly BACKUP_ROOT=/var/backups/haven
+
+if [[ "${1:-}" != run || $# != 3 ]]; then
+  echo "usage: haven-backup run SERVICE TRIGGER" >&2
+  exit 64
+fi
+service_id="$2"
+trigger="$3"
+
+case "$service_id" in
+  vaultwarden) container=vaultwarden; frequency=daily ;;
+  siyuan) container=siyuan; frequency=daily ;;
+  beecount) container=beecount-cloud; frequency=daily ;;
+  bark) container=bark; frequency=quarterly ;;
+  *) echo "backup target is not allowed" >&2; exit 64 ;;
+esac
+case "$trigger" in manual|scheduled) ;;
+  *) echo "backup trigger is not allowed" >&2; exit 64 ;;
+esac
+recipient=""
+if [[ -f /etc/haven/backup-recipient ]]; then
+  IFS= read -r recipient < /etc/haven/backup-recipient || true
+fi
+if [[ ! "$recipient" =~ ^age1[023456789acdefghjklmnpqrstuvwxyz]{58}$ ]]; then
+  echo "invalid age recipient" >&2
+  exit 64
+fi
+
+service_dir="$APPS_ROOT/$service_id"
+compose_file="$service_dir/docker-compose.yml"
+if [[ ! -d "$service_dir/data" || ! -f "$compose_file" ]]; then
+  echo "service data or compose file is missing" >&2
+  exit 66
+fi
+for command in docker tar age date install mktemp awk du df find sort; do
+  command -v "$command" >/dev/null || { echo "required command not found: $command" >&2; exit 69; }
+done
+install -d -o root -g haven -m 0750 "$BACKUP_ROOT"
+source_kb="$(du -sk "$service_dir" | awk '{print $1}')"
+available_kb="$(df -Pk "$BACKUP_ROOT" | awk 'END {print $4}')"
+required_kb=$((source_kb * 2 + 65536))
+if (( available_kb < required_kb )); then
+  echo "insufficient backup space: need at least ${required_kb} KiB, have ${available_kb} KiB" >&2
+  exit 74
+fi
+stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+archive="haven-${service_id}-${frequency}-${stamp}.tar.gz.age"
+container_running="$(docker inspect --format '{{.State.Running}}' "$container" 2>/dev/null)" || {
+  echo "could not inspect container $container" >&2
+  exit 69
+}
+tmp_dir="$(mktemp -d "$BACKUP_ROOT/.haven-backup.XXXXXXXX")"
+was_running=0
+if [[ "$container_running" == true ]]; then
+  was_running=1
+fi
+
+cleanup() {
+  local status=$?
+  trap - EXIT
+  if (( was_running )); then
+    if ! docker start "$container" >/dev/null; then
+      echo "backup finished but could not restart $container" >&2
+      status=1
+    fi
+  fi
+  rm -rf -- "$tmp_dir"
+  exit "$status"
+}
+trap cleanup EXIT
+
+if (( was_running )); then
+  docker stop --time 30 "$container" >/dev/null
+fi
+
+items=("$service_id/data" "$service_id/docker-compose.yml")
+for optional in .env custom icon; do
+  if [[ -e "$service_dir/$optional" ]]; then
+    items+=("$service_id/$optional")
+  fi
+done
+
+tar -C "$APPS_ROOT" -czf "$tmp_dir/payload.tar.gz" "${items[@]}"
+age -r "$recipient" -o "$tmp_dir/$archive" "$tmp_dir/payload.tar.gz"
+[[ -s "$tmp_dir/$archive" ]] || { echo "encrypted archive is empty" >&2; exit 74; }
+install -o root -g haven -m 0640 "$tmp_dir/$archive" "$BACKUP_ROOT/$archive"
+
+if [[ "$frequency" == daily ]]; then
+  mapfile -t archives < <(find "$BACKUP_ROOT" -maxdepth 1 -type f -name "haven-${service_id}-daily-*.tar.gz.age" -printf '%f\n' | sort -r)
+  daily_kept=0
+  weekly_kept=0
+  declare -A seen_weeks=()
+  for item in "${archives[@]}"; do
+    archive_day="${item#haven-${service_id}-daily-}"
+    archive_day="${archive_day:0:8}"
+    if (( daily_kept < 7 )); then
+      ((daily_kept += 1))
+      continue
+    fi
+    week="$(date -u -d "$archive_day" +%G-%V 2>/dev/null || true)"
+    if [[ -n "$week" && -z "${seen_weeks[$week]+x}" && $weekly_kept -lt 4 ]]; then
+      seen_weeks[$week]=1
+      ((weekly_kept += 1))
+      continue
+    fi
+    rm -f -- "$BACKUP_ROOT/$item"
+  done
+else
+  mapfile -t archives < <(find "$BACKUP_ROOT" -maxdepth 1 -type f -name "haven-bark-quarterly-*.tar.gz.age" -printf '%f\n' | sort -r)
+  for item in "${archives[@]:4}"; do
+    rm -f -- "$BACKUP_ROOT/$item"
+  done
+fi
+
+printf '%s\n' "$archive"
