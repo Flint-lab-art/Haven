@@ -26,7 +26,7 @@ recipient=""
 if [[ -f /etc/haven/backup-recipient ]]; then
   IFS= read -r recipient < /etc/haven/backup-recipient || true
 fi
-if [[ ! "$recipient" =~ ^age1[023456789acdefghjklmnpqrstuvwxyz]{58}$ ]]; then
+if [[ "$recipient" != age1* || ${#recipient} -lt 20 ]]; then
   echo "invalid age recipient" >&2
   exit 64
 fi
@@ -40,6 +40,10 @@ fi
 for command in docker tar age date install mktemp awk du df find sort; do
   command -v "$command" >/dev/null || { echo "required command not found: $command" >&2; exit 69; }
 done
+if ! age -r "$recipient" -o /dev/null /dev/null 2>/dev/null; then
+  echo "age rejected the configured public recipient" >&2
+  exit 64
+fi
 install -d -o root -g haven -m 0750 "$BACKUP_ROOT"
 source_kb="$(du -sk "$service_dir" | awk '{print $1}')"
 available_kb="$(df -Pk "$BACKUP_ROOT" | awk 'END {print $4}')"

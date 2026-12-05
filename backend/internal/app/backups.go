@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 )
@@ -19,8 +18,6 @@ const (
 	backupRootPath      = "/var/backups/haven"
 	backupRecipientPath = "/etc/haven/backup-recipient"
 )
-
-var ageRecipientPattern = regexp.MustCompile(`^age1[023456789acdefghjklmnpqrstuvwxyz]{58}$`)
 
 type backupTarget struct {
 	ID          string `json:"id"`
@@ -93,7 +90,7 @@ func (a *App) backupDashboard(w http.ResponseWriter, r *http.Request) {
 			targets[i].LastArchive = filepath.Base(archive.String)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"recipient": recipient, "recipient_configured": keyErr == nil && ageRecipientPattern.MatchString(recipient), "backup_root": backupRootPath, "targets": targets, "runs": runs})
+	writeJSON(w, http.StatusOK, map[string]any{"recipient": recipient, "recipient_configured": keyErr == nil && strings.HasPrefix(recipient, "age1") && len(recipient) >= 20, "backup_root": backupRootPath, "targets": targets, "runs": runs})
 }
 
 func (a *App) runBackupNow(w http.ResponseWriter, r *http.Request) {
