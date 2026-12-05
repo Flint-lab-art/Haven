@@ -54,6 +54,7 @@ export interface BackupTarget {
   last_at: number | null
   last_size_bytes: number | null
   last_archive: string
+  last_cos_status?: string
 }
 
 export interface BackupRun {
@@ -63,6 +64,9 @@ export interface BackupRun {
   status: string
   archive?: string
   size_bytes: number | null
+  sha256?: string
+  cos_status?: string
+  cos_error?: string
   started_at: number
   finished_at: number | null
   error?: string
@@ -72,6 +76,7 @@ export interface BackupDashboard {
   recipient: string
   recipient_configured: boolean
   backup_root: string
+  cos_enabled: boolean
   targets: BackupTarget[]
   runs: BackupRun[]
 }
@@ -80,5 +85,6 @@ export interface BackupServiceDetail {
   target: BackupTarget
   recipient_configured: boolean
   backup_root: string
+  cos_enabled: boolean
   runs: BackupRun[]
 }

@@ -22,13 +22,14 @@ const (
 )
 
 type backupTarget struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Frequency   string `json:"frequency"`
-	LastStatus  string `json:"last_status"`
-	LastAt      *int64 `json:"last_at"`
-	LastSize    *int64 `json:"last_size_bytes"`
-	LastArchive string `json:"last_archive"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Frequency     string `json:"frequency"`
+	LastStatus    string `json:"last_status"`
+	LastAt        *int64 `json:"last_at"`
+	LastSize      *int64 `json:"last_size_bytes"`
+	LastArchive   string `json:"last_archive"`
+	LastCOSStatus string `json:"last_cos_status"`
 }
 
 type backupRun struct {
@@ -38,6 +39,9 @@ type backupRun struct {
 	Status     string `json:"status"`
 	Archive    string `json:"archive,omitempty"`
 	SizeBytes  *int64 `json:"size_bytes"`
+	SHA256     string `json:"sha256,omitempty"`
+	COSStatus  string `json:"cos_status,omitempty"`
+	COSError   string `json:"cos_error,omitempty"`
 	StartedAt  int64  `json:"started_at"`
 	FinishedAt *int64 `json:"finished_at"`
 	Error      string `json:"error,omitempty"`
@@ -53,7 +57,7 @@ var backupTargets = []backupTarget{
 func (a *App) backupDashboard(w http.ResponseWriter, r *http.Request) {
 	keyOutput, keyErr := os.ReadFile(backupRecipientPath)
 	recipient := strings.TrimSpace(string(keyOutput))
-	rows, err := a.store.DB.QueryContext(r.Context(), `SELECT id,service_id,trigger,status,archive_path,size_bytes,started_at,finished_at,error FROM backup_runs ORDER BY started_at DESC LIMIT 30`)
+	rows, err := a.store.DB.QueryContext(r.Context(), `SELECT id,service_id,trigger,status,archive_path,size_bytes,started_at,finished_at,error,sha256,cos_status,cos_error FROM backup_runs ORDER BY started_at DESC LIMIT 30`)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not read backup history")
 		return
@@ -62,14 +66,15 @@ func (a *App) backupDashboard(w http.ResponseWriter, r *http.Request) {
 	runs := make([]backupRun, 0)
 	for rows.Next() {
 		var run backupRun
-		var archive, detail sql.NullString
+		var archive, detail, sha256, cosStatus, cosError sql.NullString
 		var size, finished sql.NullInt64
-		if err := rows.Scan(&run.ID, &run.ServiceID, &run.Trigger, &run.Status, &archive, &size, &run.StartedAt, &finished, &detail); err != nil {
+		if err := rows.Scan(&run.ID, &run.ServiceID, &run.Trigger, &run.Status, &archive, &size, &run.StartedAt, &finished, &detail, &sha256, &cosStatus, &cosError); err != nil {
 			writeError(w, http.StatusInternalServerError, "could not decode backup history")
 			return
 		}
 		run.Archive, run.SizeBytes, run.FinishedAt = archive.String, nullableInt64(size), nullableInt64(finished)
 		run.Error = detail.String
+		run.SHA256, run.COSStatus, run.COSError = sha256.String, cosStatus.String, cosError.String
 		if archive.Valid {
 			run.Archive = archiveRelativePath(run.ServiceID, archive.String)
 		}
@@ -85,14 +90,15 @@ func (a *App) backupDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	targets := append([]backupTarget(nil), backupTargets...)
 	for i := range targets {
-		var status, archive sql.NullString
+		var status, archive, cosStatus sql.NullString
 		var at, size sql.NullInt64
-		if err := a.store.DB.QueryRowContext(r.Context(), `SELECT status,started_at,archive_path,size_bytes FROM backup_runs WHERE service_id=? ORDER BY started_at DESC LIMIT 1`, targets[i].ID).Scan(&status, &at, &archive, &size); err == nil {
+		if err := a.store.DB.QueryRowContext(r.Context(), `SELECT status,started_at,archive_path,size_bytes,cos_status FROM backup_runs WHERE service_id=? ORDER BY started_at DESC LIMIT 1`, targets[i].ID).Scan(&status, &at, &archive, &size, &cosStatus); err == nil {
 			targets[i].LastStatus, targets[i].LastAt, targets[i].LastSize = status.String, nullableInt64(at), nullableInt64(size)
 			targets[i].LastArchive = archiveRelativePath(targets[i].ID, archive.String)
+			targets[i].LastCOSStatus = cosStatus.String
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"recipient": recipient, "recipient_configured": keyErr == nil && strings.HasPrefix(recipient, "age1") && len(recipient) >= 20, "backup_root": backupRootPath, "targets": targets, "runs": runs})
+	writeJSON(w, http.StatusOK, map[string]any{"recipient": recipient, "recipient_configured": keyErr == nil && strings.HasPrefix(recipient, "age1") && len(recipient) >= 20, "cos_enabled": strings.EqualFold(os.Getenv("HAVEN_COS_ENABLED"), "true"), "backup_root": backupRootPath, "targets": targets, "runs": runs})
 }
 
 func (a *App) backupServiceDetail(w http.ResponseWriter, r *http.Request) {
@@ -104,7 +110,7 @@ func (a *App) backupServiceDetail(w http.ResponseWriter, r *http.Request) {
 	var recipient string
 	keyOutput, keyErr := os.ReadFile(backupRecipientPath)
 	recipient = strings.TrimSpace(string(keyOutput))
-	rows, err := a.store.DB.QueryContext(r.Context(), `SELECT id,service_id,trigger,status,archive_path,size_bytes,started_at,finished_at,error FROM backup_runs WHERE service_id=? ORDER BY started_at DESC`, serviceID)
+	rows, err := a.store.DB.QueryContext(r.Context(), `SELECT id,service_id,trigger,status,archive_path,size_bytes,started_at,finished_at,error,sha256,cos_status,cos_error FROM backup_runs WHERE service_id=? ORDER BY started_at DESC`, serviceID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not read backup history")
 		return
@@ -113,13 +119,14 @@ func (a *App) backupServiceDetail(w http.ResponseWriter, r *http.Request) {
 	runs := make([]backupRun, 0)
 	for rows.Next() {
 		var run backupRun
-		var archive, detail sql.NullString
+		var archive, detail, sha256, cosStatus, cosError sql.NullString
 		var size, finished sql.NullInt64
-		if err := rows.Scan(&run.ID, &run.ServiceID, &run.Trigger, &run.Status, &archive, &size, &run.StartedAt, &finished, &detail); err != nil {
+		if err := rows.Scan(&run.ID, &run.ServiceID, &run.Trigger, &run.Status, &archive, &size, &run.StartedAt, &finished, &detail, &sha256, &cosStatus, &cosError); err != nil {
 			writeError(w, http.StatusInternalServerError, "could not decode backup history")
 			return
 		}
 		run.SizeBytes, run.FinishedAt, run.Error = nullableInt64(size), nullableInt64(finished), detail.String
+		run.SHA256, run.COSStatus, run.COSError = sha256.String, cosStatus.String, cosError.String
 		if archive.Valid {
 			storedPath, ok := resolveStoredBackupPath(serviceID, archive.String)
 			if !ok {
@@ -149,6 +156,7 @@ func (a *App) backupServiceDetail(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"target":               target,
 		"recipient_configured": keyErr == nil && strings.HasPrefix(recipient, "age1") && len(recipient) >= 20,
+		"cos_enabled":          strings.EqualFold(os.Getenv("HAVEN_COS_ENABLED"), "true"),
 		"backup_root":          backupRootPath,
 		"runs":                 runs,
 	})
@@ -282,26 +290,43 @@ func (a *App) executeBackup(ctx context.Context, serviceID, trigger, scheduleKey
 			run.Error = "备份辅助程序执行失败"
 		}
 		log.Printf("backup %s failed: %s", serviceID, run.Error)
-		_, _ = a.store.DB.ExecContext(context.Background(), `UPDATE backup_runs SET status=?,finished_at=?,error=? WHERE id=?`, run.Status, finished, run.Error, run.ID)
+		_, _ = a.store.DB.ExecContext(context.Background(), `UPDATE backup_runs SET status=?,finished_at=?,error=?,cos_status=? WHERE id=?`, run.Status, finished, run.Error, "failed", run.ID)
 		if a.config.BarkURL != "" && a.config.BarkKey != "" {
 			go a.sendBark("备份失败", serviceID+": "+run.Error, "active")
 		}
 		return run, errors.New(run.Error)
 	}
 	run.Status = "succeeded"
-	run.Archive = strings.TrimSpace(output)
+	parts := strings.SplitN(strings.TrimSuffix(output, "\n"), "\t", 4)
+	if len(parts) == 4 {
+		run.Archive, run.SHA256, run.COSStatus, run.COSError = parts[0], parts[1], parts[2], parts[3]
+	} else {
+		run.Archive = strings.TrimSpace(output)
+		run.COSStatus = "unknown"
+	}
 	if !validBackupArchivePath(serviceID, run.Archive) {
 		run.Status, run.Error = "failed", "备份辅助程序返回了无效归档名称"
 		log.Printf("backup %s failed: %s", serviceID, run.Error)
 		_, _ = a.store.DB.ExecContext(context.Background(), `UPDATE backup_runs SET status=?,finished_at=?,error=? WHERE id=?`, run.Status, finished, run.Error, run.ID)
 		return run, errors.New(run.Error)
 	}
+	if run.SHA256 != "" && (len(run.SHA256) != 64 || strings.Trim(run.SHA256, "0123456789abcdef") != "") {
+		run.Status, run.Error = "failed", "helper returned an invalid SHA-256 checksum"
+		_, _ = a.store.DB.ExecContext(context.Background(), `UPDATE backup_runs SET status=?,finished_at=?,error=?,cos_status=? WHERE id=?`, run.Status, finished, run.Error, "failed", run.ID)
+		return run, errors.New(run.Error)
+	}
+	if run.COSStatus != "disabled" && run.COSStatus != "succeeded" && run.COSStatus != "failed" && run.COSStatus != "unknown" {
+		run.COSStatus = "unknown"
+	}
 	archivePath := filepath.Join(backupRootPath, run.Archive)
 	if file, openErr := os.Stat(archivePath); openErr == nil && file.Mode().IsRegular() {
 		size := file.Size()
 		run.SizeBytes = &size
 	}
-	_, _ = a.store.DB.ExecContext(context.Background(), `UPDATE backup_runs SET status=?,archive_path=?,size_bytes=?,finished_at=? WHERE id=?`, run.Status, archivePath, run.SizeBytes, finished, run.ID)
+	_, _ = a.store.DB.ExecContext(context.Background(), `UPDATE backup_runs SET status=?,archive_path=?,size_bytes=?,finished_at=?,sha256=?,cos_status=?,cos_error=? WHERE id=?`, run.Status, archivePath, run.SizeBytes, finished, run.SHA256, run.COSStatus, run.COSError, run.ID)
+	if run.COSStatus == "failed" && a.config.BarkURL != "" && a.config.BarkKey != "" {
+		go a.sendBark("COS 异地备份失败", serviceID+": "+run.COSError, "active")
+	}
 	return run, nil
 }
 

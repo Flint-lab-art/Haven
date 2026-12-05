@@ -60,12 +60,37 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE TABLE IF NOT EXISTS notification_events (id VARCHAR(36) PRIMARY KEY, service_id VARCHAR(36) NOT NULL, status VARCHAR(16) NOT NULL, message TEXT NOT NULL, created_at INTEGER NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS ix_notification_events_service_id ON notification_events(service_id)`,
 		`CREATE TABLE IF NOT EXISTS host_metric_samples (sampled_at INTEGER PRIMARY KEY, cpu_percent DOUBLE NOT NULL, memory_percent DOUBLE NOT NULL, disk_percent DOUBLE NOT NULL)`,
-		`CREATE TABLE IF NOT EXISTS backup_runs (id VARCHAR(36) PRIMARY KEY, service_id VARCHAR(32) NOT NULL, schedule_key VARCHAR(80) UNIQUE, trigger VARCHAR(16) NOT NULL, status VARCHAR(16) NOT NULL, archive_path TEXT, size_bytes INTEGER, started_at INTEGER NOT NULL, finished_at INTEGER, error TEXT)`,
+		`CREATE TABLE IF NOT EXISTS backup_runs (id VARCHAR(36) PRIMARY KEY, service_id VARCHAR(32) NOT NULL, schedule_key VARCHAR(80) UNIQUE, trigger VARCHAR(16) NOT NULL, status VARCHAR(16) NOT NULL, archive_path TEXT, size_bytes INTEGER, started_at INTEGER NOT NULL, finished_at INTEGER, error TEXT, sha256 VARCHAR(64), cos_status VARCHAR(16), cos_error TEXT)`,
 		`CREATE INDEX IF NOT EXISTS ix_backup_runs_started_at ON backup_runs(started_at)`,
 	}
 	for _, statement := range statements {
 		if _, err := s.DB.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("apply sqlite schema: %w", err)
+		}
+	}
+	columns, err := s.DB.QueryContext(ctx, `PRAGMA table_info(backup_runs)`)
+	if err != nil {
+		return fmt.Errorf("inspect backup schema: %w", err)
+	}
+	existing := map[string]bool{}
+	for columns.Next() {
+		var cid, notnull, primary int
+		var name, dataType string
+		var defaultValue any
+		if err := columns.Scan(&cid, &name, &dataType, &notnull, &defaultValue, &primary); err != nil {
+			columns.Close()
+			return fmt.Errorf("read backup schema: %w", err)
+		}
+		existing[name] = true
+	}
+	if err := columns.Close(); err != nil {
+		return fmt.Errorf("close backup schema query: %w", err)
+	}
+	for name, definition := range map[string]string{"sha256": "VARCHAR(64)", "cos_status": "VARCHAR(16)", "cos_error": "TEXT"} {
+		if !existing[name] {
+			if _, err := s.DB.ExecContext(ctx, `ALTER TABLE backup_runs ADD COLUMN `+name+` `+definition); err != nil {
+				return fmt.Errorf("add backup column %s: %w", name, err)
+			}
 		}
 	}
 	return nil

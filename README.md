@@ -95,9 +95,19 @@ HAVEN_BARK_URL=https://你的Bark服务地址
 HAVEN_BARK_KEY=你的设备Key
 # 可选：设置为部署后的 HTTPS 图标地址，例如 https://haven.example.com/favicon.svg
 HAVEN_BARK_ICON_URL=https://你的Haven域名/favicon.svg
+# 可选：腾讯 COS 异地备份。仅上传已经 age 加密的归档
+HAVEN_COS_ENABLED=false
+HAVEN_COS_REGION=ap-guangzhou
+HAVEN_COS_BUCKET=你的存储桶名称
+HAVEN_COS_SECRET_ID=腾讯云SecretId
+HAVEN_COS_SECRET_KEY=腾讯云SecretKey
+HAVEN_COS_PREFIX=haven
+# HAVEN_COS_RCLONE_BIN=/usr/bin/rclone
 ```
 
 Bark 暂不使用时可省略对应两项。SQLite 数据保存在 `/var/lib/haven/haven.db`。首次绑定时需要输入 `HAVEN_AUTH_INIT_TOKEN` 并用认证器确认 TOTP；后续登录使用 6 位动态验证码，会话默认持续 24 小时。
+
+COS 配置启用后，本地加密归档完成后会立即上传到 `COS_PREFIX/<服务名>/`。服务器需安装 `rclone`、`sha256sum` 和 `stat`；上传后 helper 会从 COS 下载临时副本并核对大小与 SHA-256。备份记录分别保存本地结果、COS 状态和错误信息；COS 上传/校验失败不会删除本地归档，但会单独告警。每日服务每天上传一次，Bark 每季度上传一次；云端归档建议在 COS 配置生命周期规则，按每日 7 份、每周 4 份和 Bark 4 个季度的策略过期删除。历史归档不包含新校验字段，会显示为旧记录/未知状态。
 
 要监控 Docker 容器，需要允许 `haven` 用户访问 `/var/run/docker.sock`。可将其加入 `docker` 组后重启 Haven，但 Docker 组权限通常等同于宿主机 root；未授予该权限时，主机和 HTTP 监控仍可用。
 
