@@ -26,21 +26,31 @@ recipient=""
 if [[ -f /etc/haven/backup-recipient ]]; then
   IFS= read -r recipient < /etc/haven/backup-recipient || true
 fi
-if [[ ! "$recipient" =~ ^age1[023456789acdefghjklmnpqrstuvwxyz]{58}$ ]]; then
+if [[ "$recipient" != age1* || ${#recipient} -lt 20 ]]; then
   echo "invalid age recipient" >&2
   exit 64
 fi
 
 service_dir="$APPS_ROOT/$service_id"
 compose_file="$service_dir/docker-compose.yml"
-if [[ ! -d "$service_dir/data" || ! -f "$compose_file" ]]; then
-  echo "service data or compose file is missing" >&2
+if [[ ! -d "$service_dir/data" ]]; then
+  echo "service data directory not found: $service_dir/data" >&2
+  exit 66
+fi
+if [[ ! -f "$compose_file" ]]; then
+  echo "service compose file not found: $compose_file" >&2
   exit 66
 fi
 for command in docker tar age date install mktemp awk du df find sort; do
   command -v "$command" >/dev/null || { echo "required command not found: $command" >&2; exit 69; }
 done
+if ! age -r "$recipient" /dev/null >/dev/null 2>&1; then
+  echo "age rejected the configured public recipient" >&2
+  exit 64
+fi
 install -d -o root -g haven -m 0750 "$BACKUP_ROOT"
+service_backup_root="$BACKUP_ROOT/$service_id"
+install -d -o root -g haven -m 0750 "$service_backup_root"
 source_kb="$(du -sk "$service_dir" | awk '{print $1}')"
 available_kb="$(df -Pk "$BACKUP_ROOT" | awk 'END {print $4}')"
 required_kb=$((source_kb * 2 + 65536))
@@ -48,13 +58,14 @@ if (( available_kb < required_kb )); then
   echo "insufficient backup space: need at least ${required_kb} KiB, have ${available_kb} KiB" >&2
   exit 74
 fi
+find "$BACKUP_ROOT" -maxdepth 1 -type f -name "haven-${service_id}-*.tar.gz.age" -exec mv -- {} "$service_backup_root/" \;
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 archive="haven-${service_id}-${frequency}-${stamp}.tar.gz.age"
 container_running="$(docker inspect --format '{{.State.Running}}' "$container" 2>/dev/null)" || {
   echo "could not inspect container $container" >&2
   exit 69
 }
-tmp_dir="$(mktemp -d "$BACKUP_ROOT/.haven-backup.XXXXXXXX")"
+tmp_dir="$(mktemp -d "$service_backup_root/.haven-backup.XXXXXXXX")"
 was_running=0
 if [[ "$container_running" == true ]]; then
   was_running=1
@@ -88,10 +99,10 @@ done
 tar -C "$APPS_ROOT" -czf "$tmp_dir/payload.tar.gz" "${items[@]}"
 age -r "$recipient" -o "$tmp_dir/$archive" "$tmp_dir/payload.tar.gz"
 [[ -s "$tmp_dir/$archive" ]] || { echo "encrypted archive is empty" >&2; exit 74; }
-install -o root -g haven -m 0640 "$tmp_dir/$archive" "$BACKUP_ROOT/$archive"
+install -o root -g haven -m 0640 "$tmp_dir/$archive" "$service_backup_root/$archive"
 
 if [[ "$frequency" == daily ]]; then
-  mapfile -t archives < <(find "$BACKUP_ROOT" -maxdepth 1 -type f -name "haven-${service_id}-daily-*.tar.gz.age" -printf '%f\n' | sort -r)
+  mapfile -t archives < <(find "$service_backup_root" -maxdepth 1 -type f -name "haven-${service_id}-daily-*.tar.gz.age" -printf '%f\n' | sort -r)
   daily_kept=0
   weekly_kept=0
   declare -A seen_weeks=()
@@ -108,13 +119,13 @@ if [[ "$frequency" == daily ]]; then
       ((weekly_kept += 1))
       continue
     fi
-    rm -f -- "$BACKUP_ROOT/$item"
+    rm -f -- "$service_backup_root/$item"
   done
 else
-  mapfile -t archives < <(find "$BACKUP_ROOT" -maxdepth 1 -type f -name "haven-bark-quarterly-*.tar.gz.age" -printf '%f\n' | sort -r)
+  mapfile -t archives < <(find "$service_backup_root" -maxdepth 1 -type f -name "haven-bark-quarterly-*.tar.gz.age" -printf '%f\n' | sort -r)
   for item in "${archives[@]:4}"; do
-    rm -f -- "$BACKUP_ROOT/$item"
+    rm -f -- "$service_backup_root/$item"
   done
 fi
 
-printf '%s\n' "$archive"
+printf '%s/%s\n' "$service_id" "$archive"

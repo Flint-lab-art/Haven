@@ -13,6 +13,7 @@ const router = createRouter({
     { path: '/host', name: 'host', component: routeMarker },
     { path: '/services', name: 'services', component: routeMarker },
     { path: '/backups', name: 'backups', component: routeMarker },
+    { path: '/backups/:service', name: 'backup-service', component: routeMarker },
     { path: '/services/:id', name: 'service-detail', component: routeMarker },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],

@@ -73,9 +73,9 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now haven
 ```
 
-在可信设备安装 `age` 后运行 `age-keygen -o haven-backup-key.txt`，离线保存生成的私钥文件。将对应的 `age1...` 公钥写入服务器 `/etc/haven/backup-recipient`（该文件只含公钥，权限为 root 可写、Haven 可读），并安装 `age` 命令行工具。`haven.service` 只读挂载 `/home/ops/apps`；备份操作通过 sudoers 精确授权的 root 辅助脚本执行，只允许四个固定服务名和手动/定时动作。Haven 进程不加入 Docker 组，也不接触 Docker socket。为允许精确授权的 `sudo` 启动该脚本，unit 不设置 `NoNewPrivileges` 和 `RestrictSUIDSGID`；其余文件系统、内核和控制组隔离仍然启用。
+在可信设备安装 `age` 后运行 `age-keygen -o haven-backup-key.txt`。私钥保存在这个文件中，终端显示的是公钥；之后可运行 `age-keygen -y haven-backup-key.txt` 重新显示公钥。离线保管私钥，并将公钥写入服务器 `/etc/haven/backup-recipient`（该文件只含公钥，权限为 root 可写、Haven 可读），同时安装 `age` 命令行工具。Haven 的 helper 会用 `age` 实际验证公钥，因此兼容标准和 post-quantum recipient 格式。`haven.service` 使用 `ProtectHome=tmpfs` 隐藏主目录，再只读绑定 `/home/ops/apps` 供固定 helper 访问；备份操作通过 sudoers 精确授权的 root 辅助脚本执行，只允许四个固定服务名和手动/定时动作。Haven 进程不加入 Docker 组，也不接触 Docker socket。为允许精确授权的 `sudo` 启动该脚本，unit 不设置 `NoNewPrivileges` 和 `RestrictSUIDSGID`；其余文件系统、内核和控制组隔离仍然启用。
 
-备份目录为 `/var/backups/haven`。Vaultwarden、思源和 Beecount 每天 03:30（`HAVEN_BACKUP_TIMEZONE`，默认 `Asia/Shanghai`）依次备份；Bark 在每季度首日 03:30 备份。服务在计划时间后启动时会补做当天尚未执行的备份。每日目标保留最近 7 份和之后每周 1 份、最多 4 份；Bark 保留最近 4 份。备份包含服务 `data/`、`docker-compose.yml`，以及存在时的 `.env`、`custom/` 和 `icon/`，归档先 gzip 压缩再用 age 加密。运行期间只停止被备份的容器，并在正常退出或失败时恢复原运行状态。
+备份目录为 `/var/backups/haven/<服务名>/`，例如 `/var/backups/haven/vaultwarden/`。Vaultwarden、思源和 Beecount 每天 03:30（`HAVEN_BACKUP_TIMEZONE`，默认 `Asia/Shanghai`）依次备份；Bark 在每季度首日 03:30 备份。服务在计划时间后启动时会补做当天尚未执行的备份；失败任务在 15 分钟冷却后重试，中断后遗留的执行中任务在 30 分钟后可重试。每日目标保留最近 7 份和之后每周 1 份、最多 4 份；Bark 保留最近 4 份。备份包含服务 `data/`、`docker-compose.yml`，以及存在时的 `.env`、`custom/` 和 `icon/`，归档先 gzip 压缩再用 age 加密。运行期间只停止被备份的容器，并在正常退出或失败时恢复原运行状态。旧版放在 `/var/backups/haven/` 根目录的归档，会在对应服务下次备份时迁移到服务子目录。
 
 `/etc/haven/haven.env` 至少设置 TOTP 初始化令牌和 Fernet 密钥。先生成两项：
 

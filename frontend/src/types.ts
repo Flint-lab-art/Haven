@@ -75,3 +75,10 @@ export interface BackupDashboard {
   targets: BackupTarget[]
   runs: BackupRun[]
 }
+
+export interface BackupServiceDetail {
+  target: BackupTarget
+  recipient_configured: boolean
+  backup_root: string
+  runs: BackupRun[]
+}

@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Activity, ArrowLeft, ChevronDown, CircleAlert, Clock3, Cpu, HardDrive, Layers3, LoaderCircle, LockKeyhole, LogOut, MemoryStick, Plus, RefreshCw, Server, ShieldCheck, Trash2, Gauge, ArrowUpRight, DatabaseBackup, KeyRound } from 'lucide-vue-next'
+import { Activity, ArrowLeft, ChevronDown, CircleAlert, Clock3, Cpu, HardDrive, Layers3, LoaderCircle, LockKeyhole, LogOut, MemoryStick, Plus, RefreshCw, Server, ShieldCheck, Trash2, Gauge, ArrowUpRight, DatabaseBackup, KeyRound, Download } from 'lucide-vue-next'
 import { api } from './api'
-import type { BackupDashboard, CheckSample, HostMetrics, HostSample, MonitoredService } from './types'
+import type { BackupDashboard, BackupServiceDetail, CheckSample, HostMetrics, HostSample, MonitoredService } from './types'
 import MetricChart from './components/MetricChart.vue'
 
 const route = useRoute()
@@ -16,6 +16,7 @@ const services = ref<MonitoredService[]>([])
 const detailService = ref<MonitoredService | null>(null)
 const serviceSamples = ref<CheckSample[]>([])
 const backups = ref<BackupDashboard | null>(null)
+const backupServiceDetail = ref<BackupServiceDetail | null>(null)
 const runningBackup = ref('')
 const authenticated = ref(false)
 const setupRequired = ref(false)
@@ -71,6 +72,10 @@ async function loadBackups() {
   backups.value = await api.backups()
 }
 
+async function loadBackupService() {
+  backupServiceDetail.value = await api.backupService(String(route.params.service ?? ''))
+}
+
 async function loadServiceDetail() {
   const id = String(route.params.id ?? '')
   detailService.value = null
@@ -87,6 +92,7 @@ async function loadDashboard() {
     if (page.value === 'host' || page.value === 'overview') jobs.push(loadHost())
     if (page.value === 'service-detail') jobs.push(loadServiceDetail())
     if (page.value === 'backups') jobs.push(loadBackups())
+    if (page.value === 'backup-service') jobs.push(loadBackupService())
     await Promise.all(jobs)
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '读取监控数据失败'
@@ -243,8 +249,8 @@ watch(() => [authenticated.value, route.name, route.params.id] as const, ([isAut
   }
 }, { immediate: true })
 
-watch(() => route.name, (routeName, previousRoute) => {
-  if (authenticated.value && routeName && routeName !== 'login' && routeName !== 'service-detail' && routeName !== previousRoute) {
+watch(() => [route.name, route.params.service] as const, ([routeName, serviceID], [previousRouteName, previousServiceID]) => {
+	if (authenticated.value && routeName && routeName !== 'login' && routeName !== 'service-detail' && (routeName !== previousRouteName || serviceID !== previousServiceID)) {
     void loadDashboard()
   }
 })
@@ -333,7 +339,7 @@ onUnmounted(() => window.clearInterval(refreshTimer))
 
     <div class="main-column">
       <header class="topbar">
-        <div class="breadcrumbs"><span>控制台</span><span class="crumb-slash">/</span><strong>{{ page === 'overview' ? '总览' : page === 'host' ? '主机资源' : page === 'service-detail' ? '服务详情' : page === 'backups' ? '备份管理' : '服务监控' }}</strong></div>
+        <div class="breadcrumbs"><span>控制台</span><span class="crumb-slash">/</span><strong>{{ page === 'overview' ? '总览' : page === 'host' ? '主机资源' : page === 'service-detail' ? '服务详情' : page === 'backups' || page === 'backup-service' ? '备份管理' : '服务监控' }}</strong></div>
         <div class="top-actions"><span class="secure-badge"><ShieldCheck :size="14" />安全连接</span><button class="icon-button" title="刷新数据" aria-label="刷新数据" :disabled="refreshing" @click="loadDashboard"><RefreshCw :size="17" :class="{ spin: refreshing }" /></button></div>
       </header>
 
@@ -376,13 +382,22 @@ onUnmounted(() => window.clearInterval(refreshTimer))
 
         <template v-else-if="page === 'backups' && backups">
           <div class="page-heading"><div><p class="eyebrow">SERVICE BACKUPS</p><h1>备份管理</h1><p class="heading-copy">管理自托管服务的数据快照与加密归档</p></div><span class="overview-time"><span :class="['backup-key-dot', { ready: backups.recipient_configured }]" />{{ backups.recipient_configured ? '加密已配置' : '等待配置加密密钥' }}</span></div>
-          <section class="backup-security"><div class="backup-security-icon"><KeyRound :size="18" /></div><div class="backup-security-copy"><h2>age 公钥加密</h2><p>私钥不上传也不保存在服务器。公钥文件由 root 管理，Haven 只读取并显示它，网页不能更改加密接收方。</p></div><div v-if="backups.recipient_configured" class="backup-recipient"><span>当前接收公钥</span><code>{{ backups.recipient }}</code></div><div v-else class="backup-setup-note"><span>在可信设备生成并离线保存私钥后，在服务器执行：</span><code>sudo tee /etc/haven/backup-recipient</code><small>粘贴 age 公钥后按 Ctrl+D 保存</small></div><small class="backup-private-warning"><CircleAlert :size="14" />离线保存 age 私钥并先验证解密；私钥丢失将无法恢复备份。</small></section>
-          <section class="backup-targets"><div class="section-heading"><div><h2>备份目标</h2><p>归档目录 {{ backups.backup_root }} · 备份期间只暂停对应服务</p></div><span class="backup-encryption-label"><KeyRound :size="13" />压缩并加密</span></div><div class="backup-target-list"><article v-for="target in backups.targets" :key="target.id" class="backup-target-row"><span class="backup-target-icon"><DatabaseBackup :size="17" /></span><div class="backup-target-main"><strong>{{ target.name }}</strong><small>{{ target.frequency }}<span>·</span>{{ target.last_at ? `上次 ${formatTime(target.last_at)}` : '尚未备份' }}</small></div><span class="backup-target-result" :class="{ failed: target.last_status === 'failed', ready: target.last_status === 'succeeded' }">{{ target.last_status === 'failed' ? '失败' : target.last_status === 'succeeded' ? `${formatBytes(target.last_size_bytes ?? 0)} · 完成` : '等待执行' }}</span><button class="button button-quiet backup-run-button" :disabled="!backups.recipient_configured || runningBackup !== ''" @click="runBackup(target.id)"><LoaderCircle v-if="runningBackup === target.id" class="spin" :size="14" /><RefreshCw v-else :size="14" />{{ runningBackup === target.id ? '备份中' : '立即备份' }}</button></article></div></section>
-          <section class="service-list backup-history"><div class="section-heading"><div><h2>执行记录</h2><p>最近 30 次手动和定时备份</p></div><button class="icon-button" title="刷新记录" aria-label="刷新记录" @click="loadBackups"><RefreshCw :size="16" /></button></div><div v-if="!backups.runs.length" class="empty-state"><div class="empty-icon"><DatabaseBackup :size="22" /></div><h3>还没有备份记录</h3><p>配置公钥后，可以从上方手动触发首次备份。</p></div><div v-else class="table-wrap"><table><thead><tr><th>服务</th><th>触发方式</th><th>结果</th><th>归档大小</th><th>开始时间</th><th>归档</th></tr></thead><tbody><tr v-for="run in backups.runs" :key="run.id"><td>{{ backups.targets.find((target) => target.id === run.service_id)?.name ?? run.service_id }}</td><td>{{ run.trigger === 'scheduled' ? '定时' : '手动' }}</td><td><span :class="['status-pill', run.status === 'succeeded' ? 'status-up' : run.status === 'failed' ? 'status-down' : 'status-unknown']"><i></i>{{ run.status === 'succeeded' ? '成功' : run.status === 'failed' ? '失败' : '执行中' }}</span><small v-if="run.error" class="row-error">{{ run.error }}</small></td><td>{{ run.size_bytes == null ? '—' : formatBytes(run.size_bytes) }}</td><td>{{ formatTime(run.started_at) }}</td><td><code class="backup-archive-name">{{ run.archive || '—' }}</code></td></tr></tbody></table></div></section>
+          <section class="backup-security"><div class="backup-security-icon"><KeyRound :size="18" /></div><div class="backup-security-copy"><h2>age 公钥加密</h2><p>age-keygen 会将私钥写入指定文件，终端显示的是公钥；可用 age-keygen -y haven-backup-key.txt 再次显示公钥。私钥不上传也不保存在服务器。</p></div><div v-if="backups.recipient_configured" class="backup-recipient"><span>当前接收公钥</span><code>{{ backups.recipient }}</code></div><div v-else class="backup-setup-note"><span>在可信设备生成并离线保存私钥后，在服务器执行：</span><code>sudo tee /etc/haven/backup-recipient</code><small>粘贴 age 公钥后按 Ctrl+D 保存</small></div><small class="backup-private-warning"><CircleAlert :size="14" />离线保存 age 私钥并先验证解密；私钥丢失将无法恢复备份。</small></section>
+          <section class="backup-targets"><div class="section-heading"><div><h2>备份目标</h2><p>归档目录 {{ backups.backup_root }}/&lt;服务名&gt;/ · 备份期间只暂停对应服务</p></div><span class="backup-encryption-label"><KeyRound :size="13" />压缩并加密</span></div><div class="backup-target-list"><article v-for="target in backups.targets" :key="target.id" class="backup-target-row"><span class="backup-target-icon"><DatabaseBackup :size="17" /></span><div class="backup-target-main"><RouterLink class="backup-target-title" :to="`/backups/${target.id}`">{{ target.name }}<ArrowUpRight :size="13" /></RouterLink><small>{{ target.frequency }}<span>·</span>{{ target.last_at ? `上次 ${formatTime(target.last_at)}` : '尚未备份' }}</small></div><span class="backup-target-result" :class="{ failed: target.last_status === 'failed', ready: target.last_status === 'succeeded' }">{{ target.last_status === 'failed' ? '失败' : target.last_status === 'succeeded' ? `${formatBytes(target.last_size_bytes ?? 0)} · 完成` : '等待执行' }}</span><button class="button button-quiet backup-run-button" :disabled="!backups.recipient_configured || runningBackup !== ''" @click="runBackup(target.id)"><LoaderCircle v-if="runningBackup === target.id" class="spin" :size="14" /><RefreshCw v-else :size="14" />{{ runningBackup === target.id ? '备份中' : '立即备份' }}</button></article></div></section>
+          <section class="service-list backup-history"><div class="section-heading"><div><h2>执行记录</h2><p>最近 30 次手动和定时备份</p></div><button class="icon-button" title="刷新记录" aria-label="刷新记录" @click="loadBackups"><RefreshCw :size="16" /></button></div><div v-if="!backups.runs.length" class="empty-state"><div class="empty-icon"><DatabaseBackup :size="22" /></div><h3>还没有备份记录</h3><p>配置公钥后，可以从上方手动触发首次备份。</p></div><div v-else class="table-wrap"><table><thead><tr><th>服务</th><th>触发方式</th><th>结果</th><th>归档大小</th><th>开始时间</th><th>归档</th><th aria-label="下载"></th></tr></thead><tbody><tr v-for="run in backups.runs" :key="run.id"><td>{{ backups.targets.find((target) => target.id === run.service_id)?.name ?? run.service_id }}</td><td>{{ run.trigger === 'scheduled' ? '定时' : '手动' }}</td><td><span :class="['status-pill', run.status === 'succeeded' ? 'status-up' : run.status === 'failed' ? 'status-down' : 'status-unknown']"><i></i>{{ run.status === 'succeeded' ? '成功' : run.status === 'failed' ? '失败' : '执行中' }}</span><small v-if="run.error" class="row-error">{{ run.error }}</small></td><td>{{ run.size_bytes == null ? '—' : formatBytes(run.size_bytes) }}</td><td>{{ formatTime(run.started_at) }}</td><td><code class="backup-archive-name">{{ run.archive || '—' }}</code></td><td><a v-if="run.status === 'succeeded'" class="icon-button small backup-download" :href="`/api/v1/backups/runs/${run.id}/download`" :title="`下载 ${run.archive}`" :aria-label="`下载 ${run.archive}`"><Download :size="15" /></a></td></tr></tbody></table></div></section>
         </template>
 
         <template v-else-if="page === 'backups'">
           <div class="empty-state detail-loading"><LoaderCircle class="spin" :size="22" /><span>读取备份状态中</span></div>
+        </template>
+
+        <template v-else-if="page === 'backup-service' && backupServiceDetail">
+          <div class="page-heading detail-heading"><div><RouterLink class="back-link" to="/backups"><ArrowLeft :size="14" />备份管理</RouterLink><p class="eyebrow">BACKUP HISTORY</p><h1>{{ backupServiceDetail.target.name }}</h1><p class="heading-copy">{{ backupServiceDetail.backup_root }}/{{ backupServiceDetail.target.id }}/ · {{ backupServiceDetail.target.frequency }}</p></div><button class="button button-primary" :disabled="!backupServiceDetail.recipient_configured || runningBackup !== ''" @click="runBackup(backupServiceDetail.target.id)"><LoaderCircle v-if="runningBackup === backupServiceDetail.target.id" class="spin" :size="14" /><RefreshCw v-else :size="14" />{{ runningBackup === backupServiceDetail.target.id ? '备份中' : '立即备份' }}</button></div>
+          <section class="service-list backup-history"><div class="section-heading"><div><h2>保留的备份版本</h2><p>{{ backupServiceDetail.runs.filter((run) => run.status === 'succeeded').length }} 个归档 · 过期版本按保留策略自动删除</p></div><button class="icon-button" title="刷新记录" aria-label="刷新记录" @click="loadBackupService"><RefreshCw :size="16" /></button></div><div v-if="!backupServiceDetail.runs.length" class="empty-state"><div class="empty-icon"><DatabaseBackup :size="22" /></div><h3>当前没有保留的备份</h3><p>该服务的执行记录会保留在此处；过期归档按策略清理。</p></div><div v-else class="table-wrap"><table><thead><tr><th>归档文件</th><th>触发方式</th><th>状态</th><th>大小</th><th>开始时间</th><th aria-label="下载"></th></tr></thead><tbody><tr v-for="run in backupServiceDetail.runs" :key="run.id"><td><code class="backup-archive-name">{{ run.archive || '—' }}</code></td><td>{{ run.trigger === 'scheduled' ? '定时' : '手动' }}</td><td><span :class="['status-pill', run.status === 'succeeded' ? 'status-up' : run.status === 'failed' ? 'status-down' : 'status-unknown']"><i></i>{{ run.status === 'succeeded' ? '成功' : run.status === 'failed' ? '失败' : '执行中' }}</span><small v-if="run.error" class="row-error">{{ run.error }}</small></td><td>{{ run.size_bytes == null ? '—' : formatBytes(run.size_bytes) }}</td><td>{{ formatTime(run.started_at) }}</td><td><a v-if="run.status === 'succeeded'" class="icon-button small backup-download" :href="`/api/v1/backups/runs/${run.id}/download`" :title="`下载 ${run.archive}`" :aria-label="`下载 ${run.archive}`"><Download :size="15" /></a></td></tr></tbody></table></div></section>
+        </template>
+
+        <template v-else-if="page === 'backup-service'">
+          <div class="empty-state detail-loading"><LoaderCircle class="spin" :size="22" /><span>读取备份记录中</span><RouterLink to="/backups">返回备份管理</RouterLink></div>
         </template>
 
         <template v-else-if="page === 'service-detail'">

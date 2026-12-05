@@ -16,13 +16,15 @@ import (
 )
 
 type App struct {
-	config   config.Config
-	store    *store.Store
-	started  time.Time
-	sampler  host.Sampler
-	mu       sync.Mutex
-	backupMu sync.Mutex
-	metrics  host.Metrics
+	config       config.Config
+	store        *store.Store
+	started      time.Time
+	sampler      host.Sampler
+	mu           sync.Mutex
+	backupMu     sync.Mutex
+	metrics      host.Metrics
+	backupClock  func() time.Time
+	backupRunner func(context.Context, string, string) (string, error)
 }
 
 func New(cfg config.Config, database *store.Store) *App {
@@ -50,6 +52,8 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/services", a.requireSession(a.listServices))
 	mux.HandleFunc("POST /api/v1/notifications/test", a.requireSession(a.testNotification))
 	mux.HandleFunc("GET /api/v1/backups", a.requireSession(a.backupDashboard))
+	mux.HandleFunc("GET /api/v1/backups/runs/{id}/download", a.requireSession(a.downloadBackup))
+	mux.HandleFunc("GET /api/v1/backups/{service}", a.requireSession(a.backupServiceDetail))
 	mux.HandleFunc("POST /api/v1/backups/{service}/run", a.requireSession(a.runBackupNow))
 	mux.HandleFunc("POST /api/v1/services", a.requireSession(a.createService))
 	mux.HandleFunc("PUT /api/v1/services/{id}", a.requireSession(a.updateService))
