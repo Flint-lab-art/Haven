@@ -9,6 +9,10 @@ VERSION="${1:-$(git -C "$ROOT_DIR" describe --tags --always --dirty 2>/dev/null 
 VERSION="${VERSION//\//-}"
 VERSION="${VERSION// /-}"
 
+echo "清空历史版本"
+rm -rf "$DIST_DIR"
+echo "清空完成"
+
 for command in pnpm go tar; do
   if ! command -v "$command" >/dev/null 2>&1; then
     printf 'Required command not found: %s\n' "$command" >&2
