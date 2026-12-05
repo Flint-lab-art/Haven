@@ -33,8 +33,12 @@ fi
 
 service_dir="$APPS_ROOT/$service_id"
 compose_file="$service_dir/docker-compose.yml"
-if [[ ! -d "$service_dir/data" || ! -f "$compose_file" ]]; then
-  echo "service data or compose file is missing" >&2
+if [[ ! -d "$service_dir/data" ]]; then
+  echo "service data directory not found: $service_dir/data" >&2
+  exit 66
+fi
+if [[ ! -f "$compose_file" ]]; then
+  echo "service compose file not found: $compose_file" >&2
   exit 66
 fi
 for command in docker tar age date install mktemp awk du df find sort; do

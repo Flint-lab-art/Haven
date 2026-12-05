@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -102,7 +103,7 @@ func (a *App) runBackupNow(w http.ResponseWriter, r *http.Request) {
 	run, err := a.executeBackup(r.Context(), serviceID, "manual", "")
 	if err != nil {
 		a.audit(r, "backup.run", serviceID, "failed", err.Error())
-		writeJSON(w, http.StatusBadGateway, run)
+		writeJSON(w, http.StatusBadGateway, map[string]any{"detail": err.Error(), "run": run})
 		return
 	}
 	a.audit(r, "backup.run", serviceID, "succeeded", run.Archive)
@@ -145,6 +146,7 @@ func (a *App) executeBackup(ctx context.Context, serviceID, trigger, scheduleKey
 		if run.Error == "" {
 			run.Error = "备份辅助程序执行失败"
 		}
+		log.Printf("backup %s failed: %s", serviceID, run.Error)
 		_, _ = a.store.DB.ExecContext(context.Background(), `UPDATE backup_runs SET status=?,finished_at=?,error=? WHERE id=?`, run.Status, finished, run.Error, run.ID)
 		if a.config.BarkURL != "" && a.config.BarkKey != "" {
 			go a.sendBark("备份失败", serviceID+": "+run.Error, "active")
@@ -155,6 +157,7 @@ func (a *App) executeBackup(ctx context.Context, serviceID, trigger, scheduleKey
 	run.Archive = strings.TrimSpace(string(output))
 	if run.Archive == "" || strings.Contains(run.Archive, "\n") || filepath.Base(run.Archive) != run.Archive {
 		run.Status, run.Error = "failed", "备份辅助程序返回了无效归档名称"
+		log.Printf("backup %s failed: %s", serviceID, run.Error)
 		_, _ = a.store.DB.ExecContext(context.Background(), `UPDATE backup_runs SET status=?,finished_at=?,error=? WHERE id=?`, run.Status, finished, run.Error, run.ID)
 		return run, errors.New(run.Error)
 	}
