@@ -37,3 +37,41 @@ export interface MonitoredService {
   enabled: boolean
   state: ServiceState
 }
+
+export interface CheckSample {
+  checked_at: number
+  status: string
+  http_status: number | null
+  latency_ms: number | null
+  error: string | null
+}
+
+export interface BackupTarget {
+  id: string
+  name: string
+  frequency: string
+  last_status: string
+  last_at: number | null
+  last_size_bytes: number | null
+  last_archive: string
+}
+
+export interface BackupRun {
+  id: string
+  service_id: string
+  trigger: string
+  status: string
+  archive?: string
+  size_bytes: number | null
+  started_at: number
+  finished_at: number | null
+  error?: string
+}
+
+export interface BackupDashboard {
+  recipient: string
+  recipient_configured: boolean
+  backup_root: string
+  targets: BackupTarget[]
+  runs: BackupRun[]
+}

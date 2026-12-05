@@ -21,8 +21,10 @@ type Config struct {
 	AllowPrivateTargets  bool
 	BarkURL              string
 	BarkKey              string
+	BarkIconURL          string
 	SessionTTLHours      int
 	HostMetricsRetention int
+	BackupTimezone       string
 }
 
 func Load() Config {
@@ -45,8 +47,10 @@ func Load() Config {
 		AllowPrivateTargets:  boolean("HAVEN_ALLOW_PRIVATE_TARGETS", false),
 		BarkURL:              os.Getenv("HAVEN_BARK_URL"),
 		BarkKey:              os.Getenv("HAVEN_BARK_KEY"),
+		BarkIconURL:          strings.TrimRight(os.Getenv("HAVEN_BARK_ICON_URL"), "/"),
 		SessionTTLHours:      integer("HAVEN_SESSION_TTL_HOURS", 24),
 		HostMetricsRetention: integer("HAVEN_HOST_METRICS_RETENTION_DAYS", 30),
+		BackupTimezone:       value("HAVEN_BACKUP_TIMEZONE", "Asia/Shanghai"),
 	}
 	if !filepath.IsAbs(cfg.DBPath) {
 		cfg.DBPath = filepath.Join(dotEnvDir, cfg.DBPath)

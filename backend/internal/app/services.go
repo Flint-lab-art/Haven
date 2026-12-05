@@ -74,6 +74,82 @@ func (a *App) listServices(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, services)
 }
 
+func (a *App) serviceDetail(w http.ResponseWriter, r *http.Request) {
+	service, err := a.getService(r.Context(), r.PathValue("id"))
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "service not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not read service")
+		return
+	}
+	writeJSON(w, http.StatusOK, service)
+}
+
+func (a *App) serviceHistory(w http.ResponseWriter, r *http.Request) {
+	hours := 24
+	if raw := r.URL.Query().Get("hours"); raw != "" {
+		if _, err := fmt.Sscan(raw, &hours); err != nil || hours < 1 || hours > 168 {
+			writeError(w, http.StatusUnprocessableEntity, "hours must be between 1 and 168")
+			return
+		}
+	}
+	id := r.PathValue("id")
+	if _, err := a.getService(r.Context(), id); errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "service not found")
+		return
+	} else if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not read service")
+		return
+	}
+	rows, err := a.store.DB.QueryContext(r.Context(), `SELECT checked_at,status,http_status,latency_ms,error FROM check_events WHERE service_id=? AND checked_at>=? ORDER BY checked_at LIMIT 1000`, id, nowEpoch()-int64(hours*3600))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not read service history")
+		return
+	}
+	defer rows.Close()
+	samples := make([]map[string]any, 0)
+	for rows.Next() {
+		var checked int64
+		var state string
+		var status, latency sql.NullInt64
+		var detail sql.NullString
+		if err := rows.Scan(&checked, &state, &status, &latency, &detail); err != nil {
+			writeError(w, http.StatusInternalServerError, "could not decode service history")
+			return
+		}
+		samples = append(samples, map[string]any{
+			"checked_at": checked, "status": state,
+			"http_status": nullableInt(status), "latency_ms": nullableInt(latency),
+			"error": nullableString(detail),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"hours": hours, "samples": samples})
+}
+
+func nullableInt(value sql.NullInt64) any {
+	if !value.Valid {
+		return nil
+	}
+	return value.Int64
+}
+
+func (a *App) testNotification(w http.ResponseWriter, r *http.Request) {
+	message, err := a.sendBarkRequest(r.Context(), "Haven 测试通知", "这是一条 Haven Bark 测试消息。", "active")
+	if err != nil {
+		a.audit(r, "notification.test", "bark", "failed", err.Error())
+		status := http.StatusBadGateway
+		if err.Error() == "Bark is not configured" {
+			status = http.StatusServiceUnavailable
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	a.audit(r, "notification.test", "bark", "succeeded", "")
+	writeJSON(w, http.StatusOK, map[string]string{"status": "sent", "message": message})
+}
+
 func (a *App) queryServices(ctx context.Context, order string, args ...any) ([]monitoredService, error) {
 	rows, err := a.store.DB.QueryContext(ctx, `SELECT s.id,s.name,s.url,s.interval_seconds,s.failure_threshold,s.expected_status,s.container_name,s.enabled,st.status,st.container_status,st.last_checked_at,st.last_success_at,st.consecutive_failures,st.last_http_status,st.last_latency_ms,st.error FROM monitored_services s LEFT JOIN service_states st ON st.service_id=s.id `+order, args...)
 	if err != nil {

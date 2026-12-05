@@ -30,38 +30,52 @@ pnpm --dir frontend dev
 
 ## 编译部署二进制
 
-在构建机执行：
+在 Linux/macOS 构建机安装好 Go、Node.js 和 pnpm 后，从仓库根目录运行：
 
 ```bash
-pnpm --dir frontend install --frozen-lockfile
-pnpm --dir frontend build
-cd backend
-CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o dist/haven ./cmd/haven
+bash scripts/package.sh
 ```
 
-`backend/dist/haven` 是完整服务，包含前端、HTTP API 和 SQLite driver。将这个文件以及仓库中的 `systemd/haven.service` 复制到目标 Linux 主机；目标机无需安装语言运行时或前端包管理器。CI 的 `haven-linux-binaries` artifact 提供 amd64 和 arm64 两种 Linux 二进制。
+脚本会构建前端并生成 Linux amd64、arm64 两个完整压缩包，放在 `backend/dist/`；每个包包含 `haven` 二进制、`haven.service` 和简短安装说明。可传入版本标记作为第一个参数：
+
+```bash
+bash scripts/package.sh v1.2.0
+```
+
+目标机无需安装语言运行时或前端包管理器。压缩包文件名包含版本和架构，按服务器架构选对应包。
 
 ## systemd 部署
 
 先把构建好的二进制和 unit 文件复制到服务器，例如从构建机执行：
 
 ```bash
-scp backend/dist/haven-linux-amd64 user@haven.example.com:/tmp/haven
-scp systemd/haven.service user@haven.example.com:/tmp/haven.service
+scp backend/dist/haven-*-linux-amd64.tar.gz user@haven.example.com:/tmp/haven.tar.gz
 ```
 
 然后在服务器上安装并启用：
 
 ```bash
+mkdir -p /tmp/haven-package
+tar -xzf /tmp/haven.tar.gz -C /tmp/haven-package --strip-components=1
 sudo useradd --system --home-dir /var/lib/haven --shell /usr/sbin/nologin haven
-sudo install -o root -g root -m 0755 /tmp/haven /usr/local/bin/haven
+sudo install -o root -g root -m 0755 /tmp/haven-package/haven /usr/local/bin/haven
 sudo install -d -o root -g haven -m 0750 /etc/haven
 sudo install -o root -g haven -m 0640 /dev/null /etc/haven/haven.env
 sudoedit /etc/haven/haven.env
-sudo install -m 0644 /tmp/haven.service /etc/systemd/system/haven.service
+sudo install -m 0644 /tmp/haven-package/haven.service /etc/systemd/system/haven.service
+sudo install -d -o root -g root -m 0755 /usr/local/libexec
+sudo install -o root -g root -m 0755 /tmp/haven-package/haven-backup-helper /usr/local/libexec/haven-backup
+sudo install -o root -g root -m 0440 /tmp/haven-package/haven-backup.sudoers /etc/sudoers.d/haven-backup
+sudo visudo -cf /etc/sudoers.d/haven-backup
+sudo install -d -o root -g haven -m 0750 /var/backups/haven
+sudo install -o root -g root -m 0644 /dev/null /etc/haven/backup-recipient
 sudo systemctl daemon-reload
 sudo systemctl enable --now haven
 ```
+
+在可信设备安装 `age` 后运行 `age-keygen -o haven-backup-key.txt`，离线保存生成的私钥文件。将对应的 `age1...` 公钥写入服务器 `/etc/haven/backup-recipient`（该文件只含公钥，权限为 root 可写、Haven 可读），并安装 `age` 命令行工具。`haven.service` 只读挂载 `/home/ops/apps`；备份操作通过 sudoers 精确授权的 root 辅助脚本执行，只允许四个固定服务名和手动/定时动作。Haven 进程不加入 Docker 组，也不接触 Docker socket。为允许精确授权的 `sudo` 启动该脚本，unit 不设置 `NoNewPrivileges` 和 `RestrictSUIDSGID`；其余文件系统、内核和控制组隔离仍然启用。
+
+备份目录为 `/var/backups/haven`。Vaultwarden、思源和 Beecount 每天 03:30（`HAVEN_BACKUP_TIMEZONE`，默认 `Asia/Shanghai`）依次备份；Bark 在每季度首日 03:30 备份。服务在计划时间后启动时会补做当天尚未执行的备份。每日目标保留最近 7 份和之后每周 1 份、最多 4 份；Bark 保留最近 4 份。备份包含服务 `data/`、`docker-compose.yml`，以及存在时的 `.env`、`custom/` 和 `icon/`，归档先 gzip 压缩再用 age 加密。运行期间只停止被备份的容器，并在正常退出或失败时恢复原运行状态。
 
 `/etc/haven/haven.env` 至少设置 TOTP 初始化令牌和 Fernet 密钥。先生成两项：
 
@@ -79,6 +93,8 @@ HAVEN_COOKIE_SECURE=true
 HAVEN_ALLOW_PRIVATE_TARGETS=true
 HAVEN_BARK_URL=https://你的Bark服务地址
 HAVEN_BARK_KEY=你的设备Key
+# 可选：设置为部署后的 HTTPS 图标地址，例如 https://haven.example.com/favicon.svg
+HAVEN_BARK_ICON_URL=https://你的Haven域名/favicon.svg
 ```
 
 Bark 暂不使用时可省略对应两项。SQLite 数据保存在 `/var/lib/haven/haven.db`。首次绑定时需要输入 `HAVEN_AUTH_INIT_TOKEN` 并用认证器确认 TOTP；后续登录使用 6 位动态验证码，会话默认持续 24 小时。

@@ -1,0 +1,8 @@
+haven ALL=(root) NOPASSWD: /usr/local/libexec/haven-backup run vaultwarden manual
+haven ALL=(root) NOPASSWD: /usr/local/libexec/haven-backup run vaultwarden scheduled
+haven ALL=(root) NOPASSWD: /usr/local/libexec/haven-backup run siyuan manual
+haven ALL=(root) NOPASSWD: /usr/local/libexec/haven-backup run siyuan scheduled
+haven ALL=(root) NOPASSWD: /usr/local/libexec/haven-backup run beecount manual
+haven ALL=(root) NOPASSWD: /usr/local/libexec/haven-backup run beecount scheduled
+haven ALL=(root) NOPASSWD: /usr/local/libexec/haven-backup run bark manual
+haven ALL=(root) NOPASSWD: /usr/local/libexec/haven-backup run bark scheduled

@@ -16,12 +16,13 @@ import (
 )
 
 type App struct {
-	config  config.Config
-	store   *store.Store
-	started time.Time
-	sampler host.Sampler
-	mu      sync.Mutex
-	metrics host.Metrics
+	config   config.Config
+	store    *store.Store
+	started  time.Time
+	sampler  host.Sampler
+	mu       sync.Mutex
+	backupMu sync.Mutex
+	metrics  host.Metrics
 }
 
 func New(cfg config.Config, database *store.Store) *App {
@@ -42,9 +43,14 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/login", a.authLogin)
 	mux.HandleFunc("POST /api/v1/auth/logout", a.authLogout)
 	mux.HandleFunc("GET /api/v1/status", a.requireSession(a.status))
+	mux.HandleFunc("GET /api/v1/services/{id}", a.requireSession(a.serviceDetail))
+	mux.HandleFunc("GET /api/v1/services/{id}/history", a.requireSession(a.serviceHistory))
 	mux.HandleFunc("GET /api/v1/host", a.requireSession(a.hostMetrics))
 	mux.HandleFunc("GET /api/v1/host/history", a.requireSession(a.hostHistory))
 	mux.HandleFunc("GET /api/v1/services", a.requireSession(a.listServices))
+	mux.HandleFunc("POST /api/v1/notifications/test", a.requireSession(a.testNotification))
+	mux.HandleFunc("GET /api/v1/backups", a.requireSession(a.backupDashboard))
+	mux.HandleFunc("POST /api/v1/backups/{service}/run", a.requireSession(a.runBackupNow))
 	mux.HandleFunc("POST /api/v1/services", a.requireSession(a.createService))
 	mux.HandleFunc("PUT /api/v1/services/{id}", a.requireSession(a.updateService))
 	mux.HandleFunc("DELETE /api/v1/services/{id}", a.requireSession(a.deleteService))
@@ -55,11 +61,19 @@ func (a *App) Handler() http.Handler {
 		log.Printf("frontend assets unavailable: %v", err)
 	} else {
 		mux.Handle("GET /assets/", http.StripPrefix("/assets/", http.FileServer(http.FS(mustSub(dist, "assets")))))
+		mux.Handle("GET /haven-icon.png", http.FileServer(http.FS(dist)))
+		mux.Handle("GET /haven-icon.jpg", http.FileServer(http.FS(dist)))
+		mux.Handle("GET /haven-icon.jpeg", http.FileServer(http.FS(dist)))
+		mux.Handle("GET /favicon-png.png", http.FileServer(http.FS(dist)))
+		mux.Handle("GET /gongan.png", http.FileServer(http.FS(dist)))
+		mux.Handle("GET /favicon.svg", http.StripPrefix("/", http.FileServer(http.FS(dist))))
 		mux.HandleFunc("GET /{$}", a.index)
 		mux.HandleFunc("GET /{path...}", a.spaFallback)
 	}
 	return mux
 }
+
+var Version = "dev"
 
 func mustSub(root fs.FS, path string) fs.FS {
 	assets, err := fs.Sub(root, path)
@@ -106,7 +120,7 @@ func (a *App) health(w http.ResponseWriter, r *http.Request) {
 		detail = "database check failed"
 	}
 	writeJSON(w, status, map[string]any{
-		"status": state, "service": a.config.Name, "version": "0.1.0", "environment": a.config.Environment,
+		"status": state, "service": a.config.Name, "version": Version, "environment": a.config.Environment,
 		"uptime_seconds": time.Since(a.started).Seconds(), "timestamp": time.Now().UTC().Format(time.RFC3339Nano),
 		"checks": map[string]any{"database": map[string]any{"status": state, "latency_ms": float64(time.Since(started).Microseconds()) / 1000, "detail": detail}},
 	})
@@ -115,8 +129,10 @@ func (a *App) health(w http.ResponseWriter, r *http.Request) {
 func (a *App) runScheduler(ctx context.Context) {
 	checks := time.NewTicker(15 * time.Second)
 	metrics := time.NewTicker(60 * time.Second)
+	backups := time.NewTicker(30 * time.Second)
 	defer checks.Stop()
 	defer metrics.Stop()
+	defer backups.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -127,6 +143,10 @@ func (a *App) runScheduler(ctx context.Context) {
 			}
 		case <-metrics.C:
 			a.sampleHost(ctx)
+		case <-backups.C:
+			if err := a.runDueBackups(ctx); err != nil {
+				log.Printf("scheduled backups: %v", err)
+			}
 		}
 	}
 }

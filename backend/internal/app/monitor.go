@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -87,7 +88,11 @@ func (a *App) checkService(ctx context.Context, service monitoredService) {
 		}
 		_, _ = a.store.DB.ExecContext(ctx, `INSERT INTO notification_events(id,service_id,status,message,created_at) VALUES(?,?,?,?,?)`, randomID(), service.ID, statusValue, message, checkedAt)
 		if a.config.BarkURL != "" && a.config.BarkKey != "" {
-			go a.sendBark(service.Name+" 状态变化", service.Name+": "+message)
+			title, level := "服务异常", "active"
+			if statusValue == "up" {
+				title, level = "服务恢复", "passive"
+			}
+			go a.sendBark(title, service.Name+": "+message, level)
 		}
 	}
 }
@@ -180,21 +185,52 @@ func inspectContainer(ctx context.Context, name string) (string, error) {
 	return body.State.Status, nil
 }
 
-func (a *App) sendBark(title, message string) {
-	endpoint := strings.TrimRight(a.config.BarkURL, "/") + "/" + url.PathEscape(a.config.BarkKey)
-	body, _ := json.Marshal(map[string]string{"title": title, "body": message, "group": "Haven"})
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+func (a *App) sendBark(title, message, level string) {
+	if _, err := a.sendBarkRequest(context.Background(), title, message, level); err != nil {
+		log.Printf("Bark notification: %v", err)
+	}
+}
+
+func (a *App) sendBarkRequest(parent context.Context, title, message, level string) (string, error) {
+	if strings.TrimSpace(a.config.BarkURL) == "" || strings.TrimSpace(a.config.BarkKey) == "" {
+		return "", errors.New("Bark is not configured")
+	}
+	endpoint := strings.TrimRight(a.config.BarkURL, "/") + "/push"
+	payload := map[string]string{
+		"device_key": a.config.BarkKey,
+		"title":      title,
+		"body":       message,
+		"group":      "Haven",
+		"level":      level,
+	}
+	if a.config.BarkIconURL != "" {
+		payload["icon"] = a.config.BarkIconURL
+	}
+	body, _ := json.Marshal(payload)
+	ctx, cancel := context.WithTimeout(parent, 4*time.Second)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(string(body)))
 	if err != nil {
-		log.Printf("Bark notification request: %v", err)
-		return
+		return "", errors.New("could not create Bark request")
 	}
 	request.Header.Set("Content-Type", "application/json")
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		log.Printf("Bark notification: %v", err)
-		return
+		return "", errors.New("Bark request failed")
 	}
-	response.Body.Close()
+	defer response.Body.Close()
+	var result struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	}
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		return "", fmt.Errorf("Bark returned HTTP %d", response.StatusCode)
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&result); err != nil {
+		return "", errors.New("Bark returned an invalid response")
+	}
+	if result.Code != 0 && result.Code != http.StatusOK {
+		return "", fmt.Errorf("Bark rejected the notification (code %d)", result.Code)
+	}
+	return result.Message, nil
 }
