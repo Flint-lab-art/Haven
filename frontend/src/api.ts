@@ -1,4 +1,4 @@
-import type { BackupDashboard, BackupRun, CheckSample, HostMetrics, HostSample, MonitoredService } from './types'
+import type { BackupDashboard, BackupRun, BackupServiceDetail, CheckSample, HostMetrics, HostSample, MonitoredService } from './types'
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(`/api/v1${path}`, {
@@ -30,6 +30,7 @@ export const api = {
   serviceHistory: (id: string, hours = 24) => request<{ samples: CheckSample[] }>(`/services/${id}/history?hours=${hours}`),
   testNotification: () => request<{ status: string; message: string }>('/notifications/test', { method: 'POST' }),
   backups: () => request<BackupDashboard>('/backups'),
+  backupService: (service: string) => request<BackupServiceDetail>(`/backups/${service}`),
   runBackup: (service: string) => request<BackupRun>(`/backups/${service}/run`, { method: 'POST' }),
   createService: (service: Pick<MonitoredService, 'name' | 'url' | 'interval_seconds' | 'failure_threshold' | 'expected_status' | 'container_name'>) => request('/services', { method: 'POST', body: JSON.stringify(service) }),
   checkService: (id: string) => request(`/services/${id}/check`, { method: 'POST' }),

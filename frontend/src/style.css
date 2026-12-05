@@ -145,6 +145,10 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
 .backup-target-icon { width: 31px; height: 31px; background: #edf3f0; color: #497d6b; }
 .backup-target-main { display: grid; min-width: 0; gap: 5px; }
 .backup-target-main strong { color: #43514b; font-size: 11px; font-weight: 600; }
+.backup-target-title { display: inline-flex; width: fit-content; align-items: center; gap: 5px; color: #43514b; font-size: 11px; font-weight: 600; text-decoration: none; }
+.backup-target-title svg { color: #82928b; }
+.backup-target-title:hover { color: #167568; }
+.backup-target-title:hover svg { color: #167568; }
 .backup-target-main small { overflow: hidden; color: #899590; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .backup-target-main small span { margin: 0 6px; color: #bdc6c1; }
 .backup-target-result { color: #899590; font-size: 9px; text-align: right; white-space: nowrap; }
@@ -153,6 +157,8 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
 .backup-run-button { min-width: 105px; }
 .backup-history { margin-top: 0; }
 .backup-archive-name { color: #62726b; font-family: ui-monospace, monospace; font-size: 9px; }
+.backup-download { color: #28786d; text-decoration: none; }
+.backup-download:hover { border-color: #b8d5cc; background: #edf6f2; }
 .range-select { display: flex; height: 35px; align-items: center; gap: 8px; padding: 0 10px; border: 1px solid #dfe6e2; border-radius: 5px; background: white; color: #62716b; }
 .range-select select { width: 104px; border: 0; appearance: none; background: transparent; color: #475651; font-size: 11px; outline: 0; }
 .resource-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 13px; }

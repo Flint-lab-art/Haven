@@ -3,11 +3,14 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Flint-lab-art/Haven/backend/internal/config"
 	"github.com/Flint-lab-art/Haven/backend/internal/store"
@@ -78,7 +81,7 @@ func TestAPIAndEmbeddedFrontend(t *testing.T) {
 		t.Fatalf("protected endpoint status=%d, want 401", response.StatusCode)
 	}
 
-	for _, path := range []string{"/host", "/services", "/services/sample-id"} {
+	for _, path := range []string{"/host", "/services", "/services/sample-id", "/backups", "/backups/bark"} {
 		response, err = http.Get(server.URL + path)
 		if err != nil {
 			t.Fatal(err)
@@ -172,6 +175,8 @@ func TestBackupAPIRequiresAuthentication(t *testing.T) {
 	app := New(config.Config{}, database)
 	for _, endpoint := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/backups"},
+		{http.MethodGet, "/api/v1/backups/bark"},
+		{http.MethodGet, "/api/v1/backups/runs/run-id/download"},
 		{http.MethodPost, "/api/v1/backups/vaultwarden/run"},
 	} {
 		response := httptest.NewRecorder()
@@ -179,6 +184,29 @@ func TestBackupAPIRequiresAuthentication(t *testing.T) {
 		app.Handler().ServeHTTP(response, request)
 		if response.Code != http.StatusUnauthorized {
 			t.Fatalf("%s %s status=%d, want 401", endpoint.method, endpoint.path, response.Code)
+		}
+	}
+}
+
+func TestStoredBackupPathAllowlist(t *testing.T) {
+	valid := []string{
+		"/var/backups/haven/bark/haven-bark-quarterly-20261205T023400Z.tar.gz.age",
+		"/var/backups/haven/haven-bark-quarterly-20261205T023400Z.tar.gz.age",
+	}
+	for _, path := range valid {
+		if !isStoredBackupPath("bark", path) {
+			t.Errorf("expected stored backup path %q to be allowed", path)
+		}
+	}
+	invalid := []string{
+		"/var/backups/haven/other/haven-bark.tar.gz.age",
+		"/var/backups/haven/bark/../haven-bark.tar.gz.age",
+		"/etc/haven/haven-bark.tar.gz.age",
+		"/var/backups/haven/bark/notes.txt",
+	}
+	for _, path := range invalid {
+		if isStoredBackupPath("bark", path) {
+			t.Errorf("unexpectedly allowed stored backup path %q", path)
 		}
 	}
 }
@@ -193,5 +221,181 @@ func TestBackupTargetAllowlist(t *testing.T) {
 		if isBackupTarget(target) {
 			t.Errorf("unexpectedly allowed backup target %q", target)
 		}
+	}
+}
+
+func TestBackupArchivePathValidation(t *testing.T) {
+	for _, archive := range []string{
+		"bark/haven-bark-quarterly-20261205T023400Z.tar.gz.age",
+		"siyuan/haven-siyuan-daily-20261205T023400Z.tar.gz.age",
+	} {
+		service := strings.SplitN(archive, "/", 2)[0]
+		if !validBackupArchivePath(service, archive) {
+			t.Errorf("expected safe archive path %q", archive)
+		}
+	}
+	for _, archive := range []string{
+		"/var/backups/haven/bark/haven-bark.tar.gz.age",
+		"bark/../haven-bark.tar.gz.age",
+		"siyuan/bark/haven-bark.tar.gz.age",
+		"bark\\haven-bark.tar.gz.age",
+		"bark/haven-bark.tar.gz.age\nextra",
+	} {
+		if validBackupArchivePath("bark", archive) {
+			t.Errorf("unexpectedly accepted unsafe archive path %q", archive)
+		}
+	}
+}
+
+func TestBackupScheduleCatchesUpOnceAfterScheduledTime(t *testing.T) {
+	database, err := store.Open(context.Background(), t.TempDir()+"/haven.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	location, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, time.December, 5, 3, 29, 0, 0, location)
+	var calls atomic.Int32
+	app := New(config.Config{BackupTimezone: "Asia/Shanghai"}, database)
+	app.backupClock = func() time.Time { return now }
+	app.backupRunner = func(_ context.Context, serviceID, trigger string) (string, error) {
+		if trigger != "scheduled" {
+			t.Errorf("trigger=%q, want scheduled", trigger)
+		}
+		calls.Add(1)
+		return serviceID + "/haven-" + serviceID + "-daily-20261205T000000Z.tar.gz.age", nil
+	}
+
+	if err := app.runDueBackups(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("backup ran before scheduled time: calls=%d", calls.Load())
+	}
+
+	now = now.Add(2 * time.Minute)
+	if err := app.runDueBackups(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("catch-up ran %d backups, want 3 daily targets", calls.Load())
+	}
+	if err := app.runDueBackups(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("successful schedule repeated: calls=%d", calls.Load())
+	}
+}
+
+func TestQuarterlyScheduleIncludesBark(t *testing.T) {
+	database, err := store.Open(context.Background(), t.TempDir()+"/haven.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	location, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2027, time.January, 1, 4, 0, 0, 0, location)
+	var targets []string
+	app := New(config.Config{BackupTimezone: "Asia/Shanghai"}, database)
+	app.backupClock = func() time.Time { return now }
+	app.backupRunner = func(_ context.Context, serviceID, _ string) (string, error) {
+		targets = append(targets, serviceID)
+		return serviceID + "/haven-" + serviceID + "-daily-20270101T000000Z.tar.gz.age", nil
+	}
+	if err := app.runDueBackups(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"vaultwarden", "siyuan", "beecount", "bark"}
+	if strings.Join(targets, ",") != strings.Join(want, ",") {
+		t.Fatalf("scheduled targets=%v, want %v", targets, want)
+	}
+}
+
+func TestScheduledBackupRetriesAfterCooldown(t *testing.T) {
+	database, err := store.Open(context.Background(), t.TempDir()+"/haven.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	now := time.Date(2026, time.December, 5, 4, 0, 0, 0, time.UTC)
+	var calls atomic.Int32
+	app := New(config.Config{}, database)
+	app.backupClock = func() time.Time { return now }
+	app.backupRunner = func(_ context.Context, serviceID, _ string) (string, error) {
+		if calls.Add(1) == 1 {
+			return "", errors.New("simulated helper failure")
+		}
+		return serviceID + "/haven-" + serviceID + "-daily-20261205T040000Z.tar.gz.age", nil
+	}
+
+	key := "daily:vaultwarden:2026-12-05"
+	if err := app.runScheduledBackup(context.Background(), "vaultwarden", key); err == nil {
+		t.Fatal("first backup should fail")
+	}
+	if err := app.runScheduledBackup(context.Background(), "vaultwarden", key); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("retry was not rate limited: calls=%d", calls.Load())
+	}
+
+	now = now.Add(16 * time.Minute)
+	if err := app.runScheduledBackup(context.Background(), "vaultwarden", key); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("backup was not retried after cooldown: calls=%d", calls.Load())
+	}
+	if err := app.runScheduledBackup(context.Background(), "vaultwarden", key); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("successful retry repeated: calls=%d", calls.Load())
+	}
+}
+
+func TestBackupFailureSendsBarkAlert(t *testing.T) {
+	database, err := store.Open(context.Background(), t.TempDir()+"/haven.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	alertReceived := make(chan struct{}, 1)
+	bark := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode Bark payload: %v", err)
+		}
+		if payload["title"] != "备份失败" || !strings.Contains(payload["body"], "simulated helper failure") {
+			t.Errorf("unexpected backup failure alert: %+v", payload)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":200,"message":"success"}`))
+		alertReceived <- struct{}{}
+	}))
+	defer bark.Close()
+
+	app := New(config.Config{BarkURL: bark.URL, BarkKey: "device-key"}, database)
+	app.backupRunner = func(context.Context, string, string) (string, error) {
+		return "simulated helper failure", errors.New("helper exited with failure")
+	}
+	if _, err := app.executeBackup(context.Background(), "bark", "manual", ""); err == nil {
+		t.Fatal("backup should fail in the test")
+	}
+	select {
+	case <-alertReceived:
+	case <-time.After(2 * time.Second):
+		t.Fatal("backup failure did not send a Bark alert")
 	}
 }
