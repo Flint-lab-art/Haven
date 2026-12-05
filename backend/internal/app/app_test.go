@@ -399,3 +399,48 @@ func TestBackupFailureSendsBarkAlert(t *testing.T) {
 		t.Fatal("backup failure did not send a Bark alert")
 	}
 }
+
+func TestBackupRunPersistsArchiveHashAndCOSStatus(t *testing.T) {
+	database, err := store.Open(context.Background(), t.TempDir()+"/haven.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	app := New(config.Config{}, database)
+	app.backupRunner = func(context.Context, string, string) (string, error) {
+		return "vaultwarden/haven-vaultwarden-daily-20261205T123000Z.tar.gz.age\t0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\tsucceeded\t", nil
+	}
+	run, err := app.executeBackup(context.Background(), "vaultwarden", "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantHash := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	if run.SHA256 != wantHash || run.COSStatus != "succeeded" {
+		t.Fatalf("parsed backup metadata = hash %q COS %q", run.SHA256, run.COSStatus)
+	}
+	var sha256, cosStatus string
+	if err := database.DB.QueryRow(`SELECT sha256,cos_status FROM backup_runs WHERE id=?`, run.ID).Scan(&sha256, &cosStatus); err != nil {
+		t.Fatal(err)
+	}
+	if sha256 != run.SHA256 || cosStatus != run.COSStatus {
+		t.Fatalf("persisted backup metadata = hash %q COS %q", sha256, cosStatus)
+	}
+}
+
+func TestStoreMigratesBackupVerificationColumns(t *testing.T) {
+	database, err := store.Open(context.Background(), t.TempDir()+"/haven.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	for _, column := range []string{"sha256", "cos_status", "cos_error"} {
+		var count int
+		if err := database.DB.QueryRow(`SELECT count(*) FROM pragma_table_info('backup_runs') WHERE name=?`, column).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 1 {
+			t.Errorf("backup_runs column %q missing", column)
+		}
+	}
+}

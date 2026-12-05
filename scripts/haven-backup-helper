@@ -5,6 +5,13 @@ umask 077
 readonly APPS_ROOT=/home/ops/apps
 readonly BACKUP_ROOT=/var/backups/haven
 
+if [[ -r /etc/haven/haven.env ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  . /etc/haven/haven.env
+  set +a
+fi
+
 if [[ "${1:-}" != run || $# != 3 ]]; then
   echo "usage: haven-backup run SERVICE TRIGGER" >&2
   exit 64
@@ -41,9 +48,15 @@ if [[ ! -f "$compose_file" ]]; then
   echo "service compose file not found: $compose_file" >&2
   exit 66
 fi
-for command in docker tar age date install mktemp awk du df find sort; do
+for command in docker tar age date install mktemp awk du df find sort sha256sum; do
   command -v "$command" >/dev/null || { echo "required command not found: $command" >&2; exit 69; }
 done
+if [[ "${HAVEN_COS_ENABLED:-false}" == "true" ]]; then
+  for command in "${HAVEN_COS_RCLONE_BIN:-rclone}" sha256sum stat; do
+    command -v "$command" >/dev/null || { echo "required command not found: $command" >&2; exit 69; }
+  done
+  [[ -n "${HAVEN_COS_BUCKET:-}" && -n "${HAVEN_COS_REGION:-}" && -n "${HAVEN_COS_SECRET_ID:-}" && -n "${HAVEN_COS_SECRET_KEY:-}" ]] || { echo "Tencent COS configuration is incomplete" >&2; exit 64; }
+fi
 if ! age -r "$recipient" /dev/null >/dev/null 2>&1; then
   echo "age rejected the configured public recipient" >&2
   exit 64
@@ -97,9 +110,35 @@ for optional in .env custom icon; do
 done
 
 tar -C "$APPS_ROOT" -czf "$tmp_dir/payload.tar.gz" "${items[@]}"
-age -r "$recipient" -o "$tmp_dir/$archive" "$tmp_dir/payload.tar.gz"
+if ! age -r "$recipient" -o "$tmp_dir/$archive" "$tmp_dir/payload.tar.gz" 2>"$tmp_dir/age.error"; then
+  cat "$tmp_dir/age.error" >&2
+  exit 74
+fi
 [[ -s "$tmp_dir/$archive" ]] || { echo "encrypted archive is empty" >&2; exit 74; }
+archive_sha256="$(sha256sum "$tmp_dir/$archive" | awk '{print $1}')"
 install -o root -g haven -m 0640 "$tmp_dir/$archive" "$service_backup_root/$archive"
+cos_status=disabled
+cos_error=""
+
+if [[ "${HAVEN_COS_ENABLED:-false}" == "true" ]]; then
+  cos_rclone="${HAVEN_COS_RCLONE_BIN:-rclone}"
+  : > "$tmp_dir/rclone.conf"
+  export RCLONE_CONFIG_HAVENCOS_TYPE=s3 RCLONE_CONFIG_HAVENCOS_PROVIDER=TencentCOS RCLONE_CONFIG_HAVENCOS_ENV_AUTH=false RCLONE_CONFIG_HAVENCOS_ACCESS_KEY_ID="$HAVEN_COS_SECRET_ID" RCLONE_CONFIG_HAVENCOS_SECRET_ACCESS_KEY="$HAVEN_COS_SECRET_KEY" RCLONE_CONFIG_HAVENCOS_REGION="$HAVEN_COS_REGION" RCLONE_CONFIG_HAVENCOS_ENDPOINT="cos.${HAVEN_COS_REGION}.myqcloud.com"
+  cos_path="HAVENCOS:${HAVEN_COS_BUCKET}/${HAVEN_COS_PREFIX:-haven}/$service_id/$archive"
+  if "$cos_rclone" --config "$tmp_dir/rclone.conf" copyto "$service_backup_root/$archive" "$cos_path" --metadata-set "sha256=$archive_sha256" 2>"$tmp_dir/rclone.error"; then
+    if "$cos_rclone" --config "$tmp_dir/rclone.conf" copyto "$cos_path" "$tmp_dir/cos-check.age" 2>"$tmp_dir/rclone.error" \
+      && [[ "$(stat -c %s "$service_backup_root/$archive")" == "$(stat -c %s "$tmp_dir/cos-check.age")" ]] \
+      && [[ "$(sha256sum "$tmp_dir/cos-check.age" | awk '{print $1}')" == "$archive_sha256" ]]; then
+      cos_status=succeeded
+    else
+      cos_status=failed
+      cos_error="COS archive download/hash verification failed: $(tr '\t\r\n' '   ' < "$tmp_dir/rclone.error" | cut -c1-300)"
+    fi
+  else
+    cos_status=failed
+    cos_error="COS upload failed: $(tr '\t\r\n' '   ' < "$tmp_dir/rclone.error" | cut -c1-300)"
+  fi
+fi
 
 if [[ "$frequency" == daily ]]; then
   mapfile -t archives < <(find "$service_backup_root" -maxdepth 1 -type f -name "haven-${service_id}-daily-*.tar.gz.age" -printf '%f\n' | sort -r)
@@ -128,4 +167,4 @@ else
   done
 fi
 
-printf '%s/%s\n' "$service_id" "$archive"
+printf '%s\t%s\t%s\t%s\n' "$service_id/$archive" "$archive_sha256" "$cos_status" "$cos_error"

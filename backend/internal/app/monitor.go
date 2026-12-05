@@ -219,14 +219,22 @@ func (a *App) sendBarkRequest(parent context.Context, title, message, level stri
 		return "", errors.New("Bark request failed")
 	}
 	defer response.Body.Close()
+	responseBody, readErr := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	if readErr != nil {
+		return "", errors.New("could not read Bark response")
+	}
 	var result struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
 	}
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return "", fmt.Errorf("Bark returned HTTP %d", response.StatusCode)
+		detail := strings.TrimSpace(string(responseBody))
+		if detail == "" {
+			return "", fmt.Errorf("Bark returned HTTP %d", response.StatusCode)
+		}
+		return "", fmt.Errorf("Bark returned HTTP %d: %s", response.StatusCode, detail)
 	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&result); err != nil {
+	if err := json.Unmarshal(responseBody, &result); err != nil {
 		return "", errors.New("Bark returned an invalid response")
 	}
 	if result.Code != 0 && result.Code != http.StatusOK {
