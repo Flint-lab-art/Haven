@@ -40,7 +40,7 @@ fi
 for command in docker tar age date install mktemp awk du df find sort; do
   command -v "$command" >/dev/null || { echo "required command not found: $command" >&2; exit 69; }
 done
-if ! age -r "$recipient" -o /dev/null /dev/null 2>/dev/null; then
+if ! age -r "$recipient" /dev/null >/dev/null 2>&1; then
   echo "age rejected the configured public recipient" >&2
   exit 64
 fi
